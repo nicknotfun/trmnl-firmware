@@ -130,7 +130,6 @@ https_request_err_e handleApiDisplayResponse(ApiDisplayResponse &apiResponse) {
       writeSpecialFunction(apiResponse.special_function);
 
       if (image_url.length() > 0) {
-        Log.info("%s [%d]: image_url: %s\r\n", __FILE__, __LINE__, image_url.c_str());
         Log.info("%s [%d]: image url end with: %d\r\n", __FILE__, __LINE__, image_url.endsWith("/setup-logo.bmp"));
 
         // check if plugin is applied
@@ -227,7 +226,6 @@ https_request_err_e handleApiDisplayResponse(ApiDisplayResponse &apiResponse) {
           Log.info("%s [%d]:Identify success\r\n", __FILE__, __LINE__);
           String image_url = apiResponse.image_url;
           if (image_url.length() > 0) {
-            Log.info("%s [%d]: image_url: %s\r\n", __FILE__, __LINE__, image_url.c_str());
             Log.info("%s [%d]: image url end with: %d\r\n", __FILE__, __LINE__, image_url.endsWith("/setup-logo.bmp"));
 
             // check if plugin is applied
@@ -302,7 +300,6 @@ https_request_err_e handleApiDisplayResponse(ApiDisplayResponse &apiResponse) {
           Log.info("%s [%d]:Restart playlist success\r\n", __FILE__, __LINE__);
           String image_url = apiResponse.image_url;
           if (image_url.length() > 0) {
-            Log.info("%s [%d]: image_url: %s\r\n", __FILE__, __LINE__, image_url.c_str());
             Log.info("%s [%d]: image url end with: %d\r\n", __FILE__, __LINE__, image_url.endsWith("/setup-logo.bmp"));
 
             // check if plugin is applied
@@ -388,7 +385,6 @@ https_request_err_e handleApiDisplayResponse(ApiDisplayResponse &apiResponse) {
           String image_url = apiResponse.image_url;
           uint64_t rate = apiResponse.refresh_rate;
           if (image_url.length() > 0) {
-            Log.info("%s [%d]: image_url: %s\r\n", __FILE__, __LINE__, image_url.c_str());
             Log.info("%s [%d]: image url end with: %d\r\n", __FILE__, __LINE__, image_url.endsWith("/setup-logo.bmp"));
 
             // check if plugin is applied
@@ -462,7 +458,6 @@ static ApiDisplayInputs loadApiDisplayInputs(Preferences &preferences, float bat
   inputs.baseUrl = preferences.getString(PREFERENCES_API_URL, API_BASE_URL);
   inputs.batteryVoltage = batteryVoltage; // read before the display and WiFi were turned on
   last_wifi_rssi = inputs.rssi;
-  Log.info("%s [%d]: baseUrl from preferences: %s\r\n", __FILE__, __LINE__, inputs.baseUrl.c_str());
   return inputs;
 }
 
