@@ -224,15 +224,19 @@ before estimating battery savings.
 Add `-D TRMNL_VERIFIED_PARTIAL_REFRESH` alongside `-D TRMNL_PARTIAL_REFRESH`.
 The server still sends complete PNGs. Both images must have SHA-256 filenames
 and pass verification. This mode uses a separate change limit. Serial logs
-report the changed pixel count and prior partials without logging the image.
+report pixels changed, pixels erased and prior partials without logging the image.
 
 - Identical pixels skip the panel drive, including a PNG with different encoding.
-- Fewer than 20% changed pixels allow a partial refresh. At 20% or above, or after
-  seven partials, the next changed frame gets a slow full clear.
+- A partial refresh requires less than 1% of all pixels to change and less
+  than 0.5% of all pixels to go from black to white. Either limit triggers
+  a slow full clear. This keeps small clock and temperature edits eligible
+  while clearing old lettering and artwork on larger replacements.
+- After two consecutive partials the next changed frame gets a slow full
+  clear. Identical frames neither advance nor reset this count.
 - A reset, overlay, failed update, missing or corrupt previous image, or incompatible
   panel profile forces a full redraw. A bad download never becomes the baseline.
 
-Compare a repeated frame, edits across many rows, a large inversion, and the eighth
+Compare a repeated frame, edits across many rows, a large inversion, and the third
 change against the source images. Also check recovery after a menu overlay and an
 interrupted update. If old text remains visible or a frame is wrong, return to
 a full-refresh build. The driver still scans rows, so time and energy

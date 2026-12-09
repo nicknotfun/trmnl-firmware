@@ -613,8 +613,8 @@ static PartialRefresh::Action compare_visible_frame() {
   const size_t bytes = size_t(bbep.width() / 8) * bbep.height();
 #ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
   const Decision decision = compareVerified(bbep.previousBuffer(), bbep.currentBuffer(), bytes, history.partials);
-  Log_info("FastEPD: %u/%u pixels changed, %u prior partials", unsigned(decision.changed), unsigned(bytes * 8),
-           unsigned(history.partials));
+  Log_info("FastEPD: %u/%u pixels changed, %u erased, %u prior partials", unsigned(decision.changed),
+           unsigned(bytes * 8), unsigned(decision.erased), unsigned(history.partials));
   return decision.action;
 #else
   return compare(bbep.previousBuffer(), bbep.currentBuffer(), bytes, history.partials);

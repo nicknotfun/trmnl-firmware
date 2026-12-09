@@ -89,43 +89,66 @@ void test_verified_rejects_invalid_or_aliased_buffers_before_reading() {
   TEST_ASSERT_TRUE(compareVerified(&before, &after, SIZE_MAX / 8 + 1, 0).action == Action::Clean);
 }
 
-void test_verified_cleans_at_twenty_percent() {
-  const uint8_t before[5] = {};
-  uint8_t after[5] = {0x7f}; // 7 of 40 pixels
+void test_verified_limits_total_change_and_erasures_separately() {
+  uint8_t before[100] = {}, after[100] = {}; // 800 pixels
+  before[0] = 0x7f; // seven new black pixels
+  const Decision small = compareVerified(before, after, sizeof(before), 0);
+  TEST_ASSERT_TRUE(small.action == Action::Partial);
+  TEST_ASSERT_EQUAL_UINT32(7, small.changed);
+  TEST_ASSERT_EQUAL_UINT32(0, small.erased);
+  before[0] = 0xff;
+  TEST_ASSERT_TRUE(compareVerified(before, after, sizeof(before), 0).action == Action::Clean); // exactly 1%
+  before[0] = 0;
+  after[99] = 7;
   TEST_ASSERT_TRUE(compareVerified(before, after, sizeof(before), 0).action == Action::Partial);
-  after[0] = 0xff;
-  const Decision boundary = compareVerified(before, after, sizeof(before), 0);
-  TEST_ASSERT_TRUE(boundary.action == Action::Clean);
-  TEST_ASSERT_EQUAL_UINT32(8, boundary.changed);
-  after[4] = 0x80;
-  const Decision above = compareVerified(before, after, sizeof(before), 0);
-  TEST_ASSERT_TRUE(above.action == Action::Clean);
-  TEST_ASSERT_EQUAL_UINT32(9, above.changed);
+  after[99] = 15;
+  const Decision erased = compareVerified(before, after, sizeof(before), 0);
+  TEST_ASSERT_TRUE(erased.action == Action::Clean); // exactly 0.5%
+  TEST_ASSERT_EQUAL_UINT32(4, erased.erased);
+  TEST_ASSERT_EQUAL_UINT32(4, erased.changed);
 }
 
-void test_verified_skips_identical_frames_even_when_clean_is_due() {
-  const uint8_t before = 0xff;
-  uint8_t after = 0xfe;
-  TEST_ASSERT_TRUE(compareVerified(&before, &after, 1, 6).action == Action::Partial);
-  const Decision eighth = compareVerified(&before, &after, 1, 7);
-  TEST_ASSERT_TRUE(eighth.action == Action::Clean);
-  TEST_ASSERT_EQUAL_UINT32(1, eighth.changed);
-  after = before;
-  const Decision same = compareVerified(&before, &after, 1, 7);
-  TEST_ASSERT_TRUE(same.action == Action::Skip);
-  TEST_ASSERT_EQUAL_UINT32(0, same.changed);
-}
-
-void test_verified_sample_spans_every_row_without_changing_default_policy() {
+void test_verified_clock_edits_clean_on_third_change_and_skip_repeats() {
+  History state{};
+  state.commit(Action::Clean, 1);
   const size_t bytes = 1872 * 1404 / 8;
-  const std::vector<uint8_t> before(bytes, 0x55);
-  std::vector<uint8_t> after(bytes, 0x54);
-  // Change one pixel per byte, then add changes in the opposite direction for a 13.4% total.
-  for (size_t i = 0; i < 352191 - bytes; ++i)
-    after[i] = 0x56;
-  const Decision sample = compareVerified(before.data(), after.data(), bytes, 0);
-  TEST_ASSERT_TRUE(sample.action == Action::Partial);
-  TEST_ASSERT_EQUAL_UINT32(352191, sample.changed);
+  std::vector<uint8_t> before(bytes, 0xff), after(bytes, 0xff);
+  for (int i = 0; i < 3; ++i) {
+    for (size_t row = 1310; row < 1350; ++row) {
+      after[row * 234 + 20] ^= 0x5a;
+      after[row * 234 + 23] ^= 0xf0;
+    }
+    const Decision edit = compareVerified(before.data(), after.data(), bytes, state.partials);
+    TEST_ASSERT_TRUE(edit.action == (i < 2 ? Action::Partial : Action::Clean));
+    TEST_ASSERT_EQUAL_UINT32(320, edit.changed);
+    state.commit(edit.action, i + 2);
+    before = after;
+    const Decision same = compareVerified(before.data(), after.data(), bytes, state.partials);
+    TEST_ASSERT_TRUE(same.action == Action::Skip);
+    state.commit(same.action, i + 2);
+    TEST_ASSERT_EQUAL_UINT8(i < 2 ? i + 1 : 0, state.partials);
+  }
+}
+
+void test_verified_replaced_text_and_artwork_need_a_clean_even_below_old_limit() {
+  const size_t bytes = 1872 * 1404 / 8;
+  std::vector<uint8_t> before(bytes, 0xff), after(bytes, 0xff);
+  // A short text block disappears. Total change is below 1%, but erasure exceeds 0.5%.
+  for (size_t row = 1000; row < 1100; ++row)
+    for (size_t col = 20; col < 60; ++col)
+      before[row * 234 + col] = 0x55;
+  const Decision text = compareVerified(before.data(), after.data(), bytes, 0);
+  TEST_ASSERT_EQUAL_UINT32(16000, text.erased);
+  TEST_ASSERT_TRUE(text.action == Action::Clean);
+  // Replacing a large illustration changes pixels in both directions.
+  for (size_t i = 0; i < bytes; ++i) {
+    before[i] = 0x55;
+    after[i] = i % 2 ? 0x54 : 0x57;
+  }
+  const Decision art = compareVerified(before.data(), after.data(), bytes, 0);
+  TEST_ASSERT_TRUE(art.action == Action::Clean);
+  TEST_ASSERT_EQUAL_UINT32(bytes, art.changed);
+  TEST_ASSERT_EQUAL_UINT32(bytes / 2, art.erased);
   TEST_ASSERT_TRUE(compare(before.data(), after.data(), bytes, 0) == Action::Full);
 }
 
@@ -137,8 +160,8 @@ int main() {
   RUN_TEST(test_first_wake_overlay_interaction_and_failure_never_restore);
   RUN_TEST(test_clean_on_eighth_change_without_charging_identical_frames);
   RUN_TEST(test_verified_rejects_invalid_or_aliased_buffers_before_reading);
-  RUN_TEST(test_verified_cleans_at_twenty_percent);
-  RUN_TEST(test_verified_skips_identical_frames_even_when_clean_is_due);
-  RUN_TEST(test_verified_sample_spans_every_row_without_changing_default_policy);
+  RUN_TEST(test_verified_limits_total_change_and_erasures_separately);
+  RUN_TEST(test_verified_clock_edits_clean_on_third_change_and_skip_repeats);
+  RUN_TEST(test_verified_replaced_text_and_artwork_need_a_clean_even_below_old_limit);
   return UNITY_END();
 }

@@ -7,6 +7,7 @@
 namespace PartialRefresh {
   enum class Action { Full, Clean, Partial, Skip };
   constexpr uint8_t MAX_PARTIALS = 7;
+  constexpr uint8_t MAX_VERIFIED_PARTIALS = 2;
 #ifndef TRMNL_PARTIAL_PERCENT
 #define TRMNL_PARTIAL_PERCENT 10
 #endif
@@ -52,20 +53,26 @@ namespace PartialRefresh {
   struct Decision {
     Action action;
     size_t changed;
+    size_t erased;
   };
 
-  // Count the entire packed frame for refresh diagnostics, including widely separated changes.
-  // Unlike the generic inclusive limit, exactly one fifth requires a clean refresh.
+  // A replacement paragraph can erase almost every old letter while changing
+  // very little of the whole screen. Limit black-to-white transitions separately.
   inline Decision compareVerified(const uint8_t *previous, const uint8_t *current, size_t bytes, uint8_t partials) {
-    if (!previous || !current || previous == current || !bytes || bytes > SIZE_MAX / 8) return {Action::Clean, 0};
-    size_t changed = 0;
+    if (!previous || !current || previous == current || !bytes || bytes > SIZE_MAX / 8) return {Action::Clean, 0, 0};
+    size_t changed = 0, erased = 0;
     for (size_t i = 0; i < bytes; ++i) {
-      const uint8_t diff = previous[i] ^ current[i];
-      if (diff) changed += __builtin_popcount(diff);
+      const uint8_t next = current[i];
+      const uint8_t diff = previous[i] ^ next;
+      if (!diff) continue;
+      changed += __builtin_popcount(diff);
+      erased += __builtin_popcount(diff & next); // FastEPD uses 1 for white
     }
-    if (!changed) return {Action::Skip, 0};
-    const size_t limit = (bytes * 8 - 1) / 5;
-    return {partials < MAX_PARTIALS && changed <= limit ? Action::Partial : Action::Clean, changed};
+    if (!changed) return {Action::Skip, 0, 0};
+    // Strictly below 1% changed and 0.5% erased, without multiplying large counts.
+    const size_t pixels = bytes * 8;
+    const bool small = changed <= (pixels - 1) / 100 && erased <= (pixels - 1) / 200;
+    return {small && partials < MAX_VERIFIED_PARTIALS ? Action::Partial : Action::Clean, changed, erased};
   }
 
   // Both frames must be packed one-bit pixels with the same geometry and no line padding.
