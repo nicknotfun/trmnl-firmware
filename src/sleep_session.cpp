@@ -151,6 +151,14 @@ static void enterSleep(bool keep_timer) {
 
 void goToSleep(void) { enterSleep(false); }
 
+void finishDisplayAndSleep(void) {
+#ifndef BOARD_TRMNL_X
+  display_sleep();
+#endif
+  // The X powers down FastEPD once in enterSleep, after the touch worker has released I2C.
+  goToSleep();
+}
+
 #ifdef BOARD_TRMNL_X
 void goToSleepKeepingTimer(void) {
   if (next_timer_wake_rtc_us != 0 && esp_rtc_get_time_us() >= next_timer_wake_rtc_us) {
@@ -278,13 +286,11 @@ void wifiErrorDeepSleep(bool errorAlreadyShown) {
   if (stored != next && !(outage::localDisplay && errorAlreadyShown)) preferences.putInt(key, next);
   if (warn && !errorAlreadyShown) {
     showMessageWithLogo(WIFI_FAILED);
-    display_sleep();
-    goToSleep();
+    finishDisplayAndSleep();
     return;
   }
 
-  display_sleep();
-  goToSleep();
+  finishDisplayAndSleep();
 }
 
 // A panic reset, so the next boot can report it.
