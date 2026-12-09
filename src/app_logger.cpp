@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <globals.h>
+#include <log_upload_policy.h>
 #include <logging_parcers.h>
 #include <misc/clock.h>
 #include <serialize_log.h>
@@ -16,6 +17,7 @@
 #include <wifi-helpers.h>
 #include <wifi_network.h>
 
+#if TRMNL_LOG_UPLOADS
 enum LogAction { LOG_ACTION_STORE, LOG_ACTION_SUBMIT, LOG_ACTION_SUBMIT_OR_STORE };
 
 /**
@@ -149,6 +151,8 @@ static void logWithAction(LogAction action, LogLevel level, const char *message,
 /// Logs at or above this severity will be sent to the server
 static LogLevel store_submit_threshold = LogLevel::LOG_ERROR;
 
+#endif
+
 static bool serial_logging_enabled = false;
 static bool serial_started = false;
 
@@ -189,6 +193,7 @@ void write_verbose_logging(bool enabled) {
   set_verbose_logging(enabled);
 }
 
+#if TRMNL_LOG_UPLOADS
 static void handle_store_submit(LogLevel level, const char *clean_message, const char *file, int line,
                                 LogMode mode = LOG_STORE_ONLY) {
   if (level >= store_submit_threshold) {
@@ -200,7 +205,13 @@ static void handle_store_submit(LogLevel level, const char *clean_message, const
   }
 }
 
+#endif
+
 void log_impl(LogLevel level, LogMode mode, const char *file, int line, const char *format, ...) {
+#if !TRMNL_LOG_UPLOADS
+  // Avoid building two heap buffers for a message with no destination.
+  if (!serial_logging_enabled) return;
+#endif
   const int MAX_USER_MESSAGE = 512;
 
   va_list args;
@@ -256,8 +267,10 @@ void log_impl(LogLevel level, LogMode mode, const char *file, int line, const ch
   }
   free(serial_buffer);
 
+#if TRMNL_LOG_UPLOADS
   if (mode != LOG_SERIAL_ONLY) {
     handle_store_submit(level, user_message, file, line, mode);
   }
+#endif
   free(user_message);
 }
