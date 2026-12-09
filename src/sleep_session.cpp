@@ -40,6 +40,27 @@ void frameDeepSleep();
 RTC_DATA_ATTR static uint64_t next_timer_wake_rtc_us = 0;
 // Preserved across ignored touch wakes. An ordinary reset starts a new measurement.
 RTC_DATA_ATTR static uint64_t last_sleep_rtc_us = 0;
+
+// The blocked task may own the logger, filesystem, network or I2C bus. Do not
+// run their shutdown paths here. The next timed boot reinitializes peripherals.
+[[noreturn]] static void timerOnlyRecovery() {
+  constexpr uint64_t retry_us = (uint64_t)SHORT_TERM_SLOW_RETRY_INTERVAL * SLEEP_uS_TO_S_FACTOR;
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  esp_set_deep_sleep_wake_stub(esp_default_wake_deep_sleep);
+  if (esp_sleep_enable_timer_wakeup(retry_us) == ESP_OK) {
+    last_sleep_rtc_us = esp_rtc_get_time_us();
+    next_timer_wake_rtc_us = last_sleep_rtc_us + retry_us;
+    esp_deep_sleep_start();
+  }
+  // Never enter an unwakeable sleep or a tight reset loop.
+  vTaskDelay(pdMS_TO_TICKS(30000));
+  esp_restart();
+}
+
+void stopTouchbarTask(void) {
+  if (iqs323_task_deinit()) return;
+  timerOnlyRecovery();
+}
 #endif
 
 // The refresh interval, or (keep_timer) the time left on the last sleep's timer
@@ -85,20 +106,10 @@ static void enterSleep(bool keep_timer) {
 #endif // WAVESHARE_PHOTOPAINTER
 
 #if BOARD_TRMNL_X
-  Log_info("Preparing IQS323 for sleep via task...");
-
-  // Use task manager for sleep preparation (sets event mode, checks I2C health)
-  if (!iqs323_task_prepare_sleep(5000)) {
-    Log.warning("IQS323 sleep preparation timeout - proceeding anyway\n");
-  }
-
-  touchbar_prepare_for_sleep();
-
-  // Cleanup the task before entering deep sleep
-  iqs323_task_deinit();
-  Log_info("IQS323 is ready for sleep.");
-
-  esp_set_deep_sleep_wake_stub(*wakeup_stub);
+  // A failed task, failed event-mode setup or asserted RDY line must not wake us
+  // immediately. The next timed boot will attempt a fresh controller initialization.
+  bool touch_wake = iqs323_task_is_ready() && iqs323_task_prepare_sleep(5000) && touchbar_prepare_for_sleep();
+  stopTouchbarTask();
   display_sleep();
   config_tca95535_pins_for_lp();
   config_gpio_for_lp();
@@ -141,7 +152,10 @@ static void enterSleep(bool keep_timer) {
   esp_deep_sleep_enable_gpio_wakeup(1 << pDevice->interrupt_pin, ESP_GPIO_WAKEUP_GPIO_LOW);
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
 #ifdef BOARD_TRMNL_X
-  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_INTERRUPT, 0);
+  if (touch_wake && gpio_get_level((gpio_num_t)PIN_INTERRUPT) != 0 &&
+      esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_INTERRUPT, 0) == ESP_OK) {
+    esp_set_deep_sleep_wake_stub(*wakeup_stub);
+  }
 #else
   esp_sleep_enable_ext0_wakeup((gpio_num_t)pDevice->interrupt_pin, 0);
 #endif

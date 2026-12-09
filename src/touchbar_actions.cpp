@@ -372,18 +372,12 @@ void touchbar_start(esp_sleep_wakeup_cause_t wakeup_reason, bool gpio_wakeup) {
     Log_info("Non-GPIO wakeup (%d)", wakeup_reason);
   }
 
-  // Start IQS323 task manager
-  if (!iqs323_task_init(NULL)) {
-    Log_error("IQS323 Task: Failed to start - rebooting");
-    delay(1000);
-    ESP.restart();
-  }
-
-  // Wait for IQS323 initialization to complete
-  if (!iqs323_task_wait_ready(5000)) {
-    Log_error("IQS323 Task: Initialization timeout - rebooting");
-    delay(1000);
-    ESP.restart();
+  // One deadline covers every attempt, including hardware resets. On a slow or missing
+  // controller, stop the worker cooperatively and try again at the next timer wake.
+  if (!iqs323_task_init(nullptr) || !iqs323_task_wait_ready(5000)) {
+    stopTouchbarTask();
+    Log_warn("Touch bar unavailable - continuing with timer wake only");
+    return;
   }
 
   if (gpio_wakeup) {

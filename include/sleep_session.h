@@ -16,6 +16,9 @@ void goToSleep(void);
 void finishDisplayAndSleep(void);
 
 #ifdef BOARD_TRMNL_X
+/** Stop the touch worker before reusing the shared bus. Sleeps on a wedged worker. */
+void stopTouchbarTask(void);
+
 /** Sleeps until the last sleep's timer. Returns without sleeping if it is already due. */
 void goToSleepKeepingTimer(void);
 #endif
