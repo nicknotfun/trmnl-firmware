@@ -153,6 +153,31 @@ pio pkg install -e trmnl_4clr    # TRMNL BWRY
 If you skip this step, the build may fail with `Error: Missing Arduino framework directory 'None'`.
 
 
+### Experimental partial refresh on direct-drive FastEPD panels
+
+This feature is off by default. To build it, add `-D TRMNL_PARTIAL_REFRESH` under
+`build_flags` in a direct-drive FastEPD environment in `platformio.ini`, such as
+`TRMNL_X` or `TRMNL_X_PAPERS3`. Rebuild without the flag to restore full updates.
+Serial displays and the IT8951 controller keep their existing refresh paths.
+The panel width must be divisible by 16 and the height must fit in 4096 rows.
+
+On timer wakes, an unrotated, panel-sized 1-bit grayscale PNG can reuse the last visible
+image. The firmware checks the cached PNG against the checksum saved after the last
+successful draw and decodes it into FastEPD's previous buffer. Identical pixels
+skip the panel drive. The default limit for differential updates is 10% of pixels.
+Set `TRMNL_PARTIAL_PERCENT` to an integer from 1 through 15 to adjust it.
+After seven partial updates, the next changed frame gets a slow full clear.
+
+Missing or invalid history, overlays, other orientations, compatibility mode,
+non-default temperature profiles, other image formats and larger changes fall
+back to a full update. A panel failure invalidates the baseline for the next wake.
+Keep serving an unchanged filename for unchanged content to avoid downloading it.
+
+The thresholds are conservative starting points. Test contrast and ghosting on
+your panel, especially after repeated changes in one area. The driver still scans
+rows and the firmware reads and decodes an extra file. Measure energy per wake
+before estimating battery savings.
+
 ### **Using VSCode plugin**
 
 1. Install VS Code: https://code.visualstudio.com

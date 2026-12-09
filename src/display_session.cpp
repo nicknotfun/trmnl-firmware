@@ -526,7 +526,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     const auto read = readCachedFrame(szTemp, &buffer, content_size);
     if (read != HTTPS_NO_ERR) return read;
     Log.info("%s [%d]: Decoding image...\r\n", __FILE__, __LINE__);
-    const auto draw = display_show_image(buffer, content_size, true);
+    const auto draw = display_show_image(buffer, content_size, true, false, true);
     free(buffer);
     buffer = nullptr;
     if (draw != ImageDrawResult::Shown) return drawFailure(draw, szTemp);
@@ -608,7 +608,8 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     char szTemp[36];
     filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), szTemp);
     Log.info("%s [%d]: Decoding %s\r\n", __FILE__, __LINE__, (isPNG) ? "png" : "jpeg");
-    const auto draw = display_show_image(buffer, content_size, true); // the decoders leave the buffer intact
+    const auto draw =
+      display_show_image(buffer, content_size, true, false, true); // the decoders leave the buffer intact
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
     Log.info("%s [%d]: Writing %s to SPIFFS\r\n", __FILE__, __LINE__, szTemp);
     filesystem_purge_old_file(szTemp); // try to delete the old version or older than 24h

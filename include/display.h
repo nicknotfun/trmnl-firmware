@@ -9,6 +9,12 @@
 #endif
 #include "x_hardware.h" // the TRMNL X IO expander functions were declared here; existing callers rely on it
 
+// Direct-drive FastEPD panels keep independent current, previous and scratch buffers.
+// The IT8951 controller owns its own frame state and needs a different restore path.
+#if defined(PARALLEL_EPD) && !defined(BOARD_SEEED_RETERMINAL_E1003) && defined(TRMNL_PARTIAL_REFRESH)
+#define TRMNL_FASTEPD_PARTIAL
+#endif
+
 enum MSG {
   NONE,
   FRIENDLY_ID,
@@ -87,9 +93,11 @@ uint16_t display_width();
 /**
  * @brief Function to show the image on the display
  * @param image_buffer pointer to the uint8_t image buffer
- * @return Shown only after both decoding and the panel update succeed
+ * @param playlistFrame allow an opt-in FastEPD build to compare this image with the previous playlist frame
+ * @return Shown only after a successful update or a verified identical frame
  */
-ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool bSkipClear = false);
+ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool bSkipClear = false,
+                                   bool playlistFrame = false);
 
 /**
  * @brief Enable or disable light sleep at runtime
