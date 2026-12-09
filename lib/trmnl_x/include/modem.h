@@ -63,7 +63,7 @@ public:
   bool httpPost(const String& url, const String& body, const String& reqHeaders = "");
 
   // Configures modem SNTP and returns Unix timestamp (UTC), or 0 on failure.
-  time_t getSntpTime();
+  time_t getSntpTime(const String &server, bool localHttp);
 
   // Returns the MAC address of the ESP32-C5 station, or empty string on failure.
   String getMacAddress();
