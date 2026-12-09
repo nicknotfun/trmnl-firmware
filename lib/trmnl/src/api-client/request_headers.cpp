@@ -94,4 +94,8 @@ String formatHeaders(const HttpHeaderList &headers) {
   return out;
 }
 
-void logHeaders(const HttpHeaderList &headers) { Log_info("Added headers:\n%s", formatHeaders(headers).c_str()); }
+void logHeaders(const HttpHeaderList &headers) {
+  // The wire formatter includes credentials. Keep the diagnostic value-free,
+  // including for any future authentication schemes.
+  Log_info("Added %u request headers", (unsigned)headers.size());
+}

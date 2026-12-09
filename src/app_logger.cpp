@@ -27,7 +27,6 @@ static bool submitLogString(const char *log_buffer) {
   String api_key = "";
   if (preferences.isKey(PREFERENCES_API_KEY)) {
     api_key = preferences.getString(PREFERENCES_API_KEY, PREFERENCES_API_KEY_DEFAULT);
-    Log_info("%s key exists. Value - %s", PREFERENCES_API_KEY, api_key.c_str());
   } else {
     Log_info("%s key not exists.", PREFERENCES_API_KEY);
     return false;
@@ -54,34 +53,10 @@ static bool storeLogString(const char *log_buffer) {
   return true;
 }
 
-void submitStoredLogs(void) {
-  if (!WiFi.isConnected() && !usesModemNetwork()) {
-    Log_info("WiFi not connected; not submitting stored logs.");
-    return;
-  }
-  String log = storedLogs.gather_stored_logs();
-
-  String api_key = "";
-  if (preferences.isKey(PREFERENCES_API_KEY)) {
-    api_key = preferences.getString(PREFERENCES_API_KEY, PREFERENCES_API_KEY_DEFAULT);
-    Log.info("%s [%d]: %s key exists. Value - %s\r\n", __FILE__, __LINE__, PREFERENCES_API_KEY, api_key.c_str());
-  } else {
-    Log.error("%s [%d]: %s key not exists.\r\n", __FILE__, __LINE__, PREFERENCES_API_KEY);
-  }
-
-  bool submitLogToApiResult = false;
-  if (log.length() > 0) {
-    Log.info("%s [%d]: log string - %s\r\n", __FILE__, __LINE__, log.c_str());
-    Log.info("%s [%d]: need to send the log\r\n", __FILE__, __LINE__);
-
-    LogApiInput input{api_key, log.c_str()};
-    submitLogToApiResult = submitLogToApi(input, preferences.getString(PREFERENCES_API_URL, API_BASE_URL).c_str());
-  } else {
-    Log.info("%s [%d]: no needed to send the log\r\n", __FILE__, __LINE__);
-  }
-  if (submitLogToApiResult == true) {
-    storedLogs.clear_stored_logs();
-  }
+void submitStoredLogs() {
+  if (!WiFi.isConnected() && !usesModemNetwork()) return;
+  const String log = storedLogs.gather_stored_logs();
+  if (!log.isEmpty() && submitLogString(log.c_str())) storedLogs.clear_stored_logs();
 }
 
 static DeviceStatusStamp getDeviceStatusStamp() {
