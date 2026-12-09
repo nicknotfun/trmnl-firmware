@@ -25,6 +25,9 @@
 #ifdef BOARD_TRMNL_X
 #include <iqs323_task.h>
 #include <touchbar_gesture.h>
+#ifdef TRMNL_LOCAL_SERVER
+#include <timer_wake_budget.h>
+#endif
 
 #include "esp_rtc_time.h"
 #include "rtc_wake_stub_trmnl_x.h"
@@ -57,8 +60,42 @@ RTC_DATA_ATTR static uint64_t last_sleep_rtc_us = 0;
   esp_restart();
 }
 
+#ifdef TRMNL_LOCAL_SERVER
+static TimerWakeBudget wakeBudget;
+
+static void watchTimerWake(void *) {
+  // Allow a slow join, image transfer and a 60 s panel power timeout. A separate
+  // task still runs if the main task is waiting on I/O or the timer service.
+  vTaskDelay(pdMS_TO_TICKS(150000));
+  if (wakeBudget.expire()) timerOnlyRecovery();
+  vTaskDelete(nullptr);
+}
+
+void startTimerWakeBudget() {
+  if (!wakeBudget.start(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER)) return;
+  if (xTaskCreate(watchTimerWake, "wake_budget", 4096, nullptr, 5, nullptr) != pdPASS) timerOnlyRecovery();
+}
+
+void cancelTimerWakeBudget() {
+  // If timeout won, do not let the main task start a flash update or overwrite
+  // the recovery timer while the other core is entering deep sleep.
+  if (!wakeBudget.cancel()) {
+    for (;;)
+      vTaskDelay(portMAX_DELAY);
+  }
+}
+
+[[noreturn]] void sleepAfterStorageFailure() {
+  cancelTimerWakeBudget();
+  timerOnlyRecovery();
+}
+#endif
+
 void stopTouchbarTask(void) {
   if (iqs323_task_deinit()) return;
+#ifdef TRMNL_LOCAL_SERVER
+  cancelTimerWakeBudget();
+#endif
   timerOnlyRecovery();
 }
 #endif
@@ -117,12 +154,22 @@ static void enterSleep(bool keep_timer) {
 
   filesystem_deinit();
   const uint64_t requested_us = timerSleepUs(keep_timer);
+  uint32_t time_to_sleep = requested_us / SLEEP_uS_TO_S_FACTOR;
+  iPrevWakeTime = millis() - startup_time; // save for statistics
+  Log.info("%s [%d]: total awake time - %d ms\r\n", __FILE__, __LINE__, iPrevWakeTime);
+  Log.info("%s [%d]: time to sleep - %d\r\n", __FILE__, __LINE__, time_to_sleep);
+#ifndef BOARD_TRMNL_X
+  if (!keep_timer) preferences.putUInt(PREFERENCES_LAST_SLEEP_TIME, systemClock().getTime());
+#endif
+  preferences.end();
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+  cancelTimerWakeBudget();
+#endif
   const uint64_t sleep_us = armSleepTimer(requested_us, (uint64_t)SHORT_TERM_SLOW_RETRY_INTERVAL * SLEEP_uS_TO_S_FACTOR,
                                           [](uint64_t us) { return esp_sleep_enable_timer_wakeup(us) == ESP_OK; });
   if (!sleep_us) {
     // Deep sleep without a timer could strand an unattended panel permanently.
     Log_error_serial("Unable to arm wake timer, restarting after a delay");
-    preferences.end();
     delay(30000);
     ESP.restart();
     return;
@@ -131,14 +178,7 @@ static void enterSleep(bool keep_timer) {
   const uint64_t now = esp_rtc_get_time_us();
   if (!keep_timer) last_sleep_rtc_us = now;
   next_timer_wake_rtc_us = now + sleep_us;
-#else
-  if (!keep_timer) preferences.putUInt(PREFERENCES_LAST_SLEEP_TIME, systemClock().getTime());
 #endif
-  uint32_t time_to_sleep = sleep_us / SLEEP_uS_TO_S_FACTOR;
-  iPrevWakeTime = millis() - startup_time; // save for statistics
-  Log.info("%s [%d]: total awake time - %d ms\r\n", __FILE__, __LINE__, iPrevWakeTime);
-  Log.info("%s [%d]: time to sleep - %d\r\n", __FILE__, __LINE__, time_to_sleep);
-  preferences.end();
 #ifdef BOARD_TRMNL_FRAME
   frameDeepSleep();
 #endif

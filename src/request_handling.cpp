@@ -74,6 +74,9 @@ void updateFirmwareIfDue(void) {
   // OTA update checking
   if (firmwareUpdateService.isUpdateDue(apiDisplayResult.response.update_firmware,
                                         apiDisplayResult.response.firmware_url)) {
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+    cancelTimerWakeBudget(); // a deliberate OTA may take longer than a normal refresh
+#endif
     showMessageWithLogo(FW_UPDATE);
     FirmwareUpdateResult firmwareUpdateResult = firmwareUpdateService.performUpdate();
     if (firmwareUpdateResult.updated) {
