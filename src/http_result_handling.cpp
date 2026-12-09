@@ -1,4 +1,5 @@
 #include <http_result_handling.h>
+#include <outage_policy.h>
 
 bool requestIsFailure(https_request_err_e result) {
   switch (result) {
@@ -14,9 +15,13 @@ bool requestIsFailure(https_request_err_e result) {
   }
 }
 
-RequestFailureAction requestFailureAction(https_request_err_e result, bool showErrorNow, uint8_t failedWakes) {
-  if (!requestIsFailure(result)) return RequestFailureAction::ResetCount;
+RequestFailureAction requestFailureAction(https_request_err_e result, bool showErrorNow, uint8_t failedWakes,
+                                          bool localDisplay) {
+  if (!requestIsFailure(result) && !(localDisplay && result == HTTPS_IMAGE_DOWNLOAD_FAILED))
+    return RequestFailureAction::ResetCount;
   if (showErrorNow) return RequestFailureAction::ShowNow;
+  if (localDisplay)
+    return outage::showWarning(failedWakes) ? RequestFailureAction::ShowError : RequestFailureAction::StayQuiet;
   return failedWakes < MAX_QUIET_SLOW_RETRIES ? RequestFailureAction::StayQuiet : RequestFailureAction::ShowError;
 }
 
