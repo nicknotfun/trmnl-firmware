@@ -149,7 +149,6 @@ https_request_err_e HttpRetryRequest::attemptOnce() {
   https_request_err_e err;
 #ifdef BOARD_TRMNL_X
   if (useModem()) {
-    Log_info("GET via modem (5 GHz path): %s", _config.url.c_str());
     err = attemptModem();
   } else
 #endif
@@ -208,7 +207,6 @@ https_request_err_e HttpRetryRequest::attemptWiFi() {
       }
 
       applyRequestSettings(*https, _config.url);
-      Log_info("GET %s", _config.url.c_str());
       int code = https->GET();
 
       // follow one redirect
@@ -216,7 +214,6 @@ https_request_err_e HttpRetryRequest::attemptWiFi() {
         String location = https->getLocation();
         https->end();
         String redirectUrl = resolveRedirectLocation(location, httpOriginOf(_config.url));
-        Log_info("Redirected to: %s", redirectUrl.c_str());
         https->begin(redirectUrl);
         https->setReuse(false);
         applyRequestSettings(*https, redirectUrl);

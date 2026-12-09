@@ -464,7 +464,6 @@ Modem::ModemHttpResult Modem::httpGet(const String& url, const String& saveToFil
       String hdr = (nl < 0) ? reqHeaders.substring(pos) : reqHeaders.substring(pos, nl);
       hdr.trim();
       if (!hdr.isEmpty()) {
-        Log_info_serial("[HTTP] HTTPCHEAD(%u): %s", hdr.length(), hdr.c_str());
         sendCommand(("AT+HTTPCHEAD=" + String(hdr.length())).c_str());
         if (waitForResponse(">", 3000).isEmpty()) {
           Log_info_serial("[HTTP] HTTPCHEAD: no '>' prompt");
@@ -473,7 +472,7 @@ Modem::ModemHttpResult Modem::httpGet(const String& url, const String& saveToFil
         ModemSerial.write((const uint8_t*)hdr.c_str(), hdr.length());
         ModemSerial.flush();
         if (waitForResponse("OK", 3000).isEmpty()) {
-          Log_info_serial("[HTTP] HTTPCHEAD: no 'OK' for: %s", hdr.c_str());
+          Log_info_serial("[HTTP] HTTPCHEAD: no acknowledgement");
           return {false, 0, "", 0};
         }
       }
