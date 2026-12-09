@@ -811,7 +811,13 @@ bool WifiCaptive::autoConnect() {
 
   int last_used_index = readLastUsedWifiIndex();
 
-  if (_savedWifis[last_used_index].ssid != "") {
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+  // Only the C5 can join a saved 5 GHz entry. Never try it through the S3 after a modem failure.
+  const bool nativeLast = !_savedWifis[last_used_index].is5GHz;
+#else
+  constexpr bool nativeLast = true;
+#endif
+  if (nativeLast && _savedWifis[last_used_index].ssid != "") {
     Log_info("Trying to connect to last used %s...", _savedWifis[last_used_index].ssid.c_str());
     WiFi.setSleep(0);
     WiFi.setMinSecurity(WIFI_AUTH_OPEN);
@@ -822,6 +828,13 @@ bool WifiCaptive::autoConnect() {
     }
   }
 
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+  bool hasAlternative = false;
+  for (int i = 0; i < WIFI_MAX_SAVED_CREDS; ++i) {
+    if (i != last_used_index && !_savedWifis[i].is5GHz && !_savedWifis[i].ssid.isEmpty()) hasAlternative = true;
+  }
+  if (!hasAlternative) return false;
+#endif
   Log_info("Last used network unavailable, scanning for known networks...");
   std::vector<WifiNetwork> scanResults = getScannedUniqueNetworks(true);
   std::vector<WifiCredentials> sortedNetworks = matchNetworks(scanResults, _savedWifis);
@@ -832,6 +845,9 @@ bool WifiCaptive::autoConnect() {
 
   WiFi.mode(WIFI_STA);
   for (auto &network : sortedNetworks) {
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+    if (network.is5GHz) continue;
+#endif
     int found_index = findSavedWifiIndex(network);
     if (network.ssid == "" || found_index == last_used_index) {
       continue;
