@@ -488,6 +488,17 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
   if (apiDisplayResult.error != HTTPS_NO_ERR) return apiDisplayResult.error;
   last_panel_power_on_ms = 0; // the server has it; a wake that does not draw must not send it again
 
+#ifdef BOARD_TRMNL_X
+  // A local server may ignore a menu/rewind request and return its ordinary frame.
+  // Process that frame normally so the wake logo or arrow cannot stay on the panel.
+  const auto &reply = apiDisplayResult.response;
+  if (special_function_chosen && special_function != SF_NONE && reply.status == 0 &&
+      (reply.action.isEmpty() || reply.action == "none") && !reply.image_url.isEmpty() && !reply.filename.isEmpty() &&
+      !reply.reset_firmware && !reply.update_firmware) {
+    special_function = SF_NONE;
+    special_function_chosen = false;
+  }
+#endif
   https_request_err_e result = handleApiDisplayResponse(apiDisplayResult.response);
   if (requestIsFailure(result)) return result;
   if (apiDisplayResult.response.filename.startsWith("screen_wiper")) {
