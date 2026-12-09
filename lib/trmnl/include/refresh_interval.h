@@ -27,7 +27,7 @@ public:
   void stageServerRate(uint64_t rate);
   void finishLocalRequest(bool acceptRate);
   uint32_t applyLocalRetry(uint8_t attempt);
-  uint32_t localSleepSeconds();
+  uint32_t localSleepSeconds(uint64_t deviceId);
 
   // Each apply* method stores its interval and returns the seconds stored.
 

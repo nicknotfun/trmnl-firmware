@@ -41,7 +41,11 @@ RTC_DATA_ATTR static uint64_t next_timer_wake_rtc_us = 0;
 
 // The refresh interval, or (keep_timer) the time left on the last sleep's timer
 static uint64_t timerSleepUs([[maybe_unused]] bool keep_timer) {
-  const uint32_t seconds = outage::localDisplay ? refreshInterval.localSleepSeconds() : refreshInterval.seconds();
+#ifdef TRMNL_LOCAL_SERVER
+  const uint32_t seconds = refreshInterval.localSleepSeconds(ESP.getEfuseMac());
+#else
+  const uint32_t seconds = refreshInterval.seconds();
+#endif
   uint64_t sleep_us = (uint64_t)seconds * SLEEP_uS_TO_S_FACTOR;
 #ifdef BOARD_TRMNL_X
   const uint64_t now = esp_rtc_get_time_us();

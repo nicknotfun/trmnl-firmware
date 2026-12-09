@@ -117,7 +117,8 @@ Even when your TRMNL is disconnected (power switch in the off position), its bat
 
 When built with `TRMNL_LOCAL_SERVER`, the device tracks Wi-Fi, display API and
 image failures together. Retry sleeps start at 5 minutes, then 10, and cap at
-20 minutes. The fifth scheduled failure can show one warning, about 55 minutes
+20 minutes. A stable per-device offset staggers retries after the first failure
+without exceeding the cap. The fifth failure can show a warning about 55 minutes
 into an outage. A successful refresh clears the count. A manual refresh can retry
 immediately. Retry delays never replace the saved healthy refresh interval.
 
