@@ -22,6 +22,11 @@ private:
 public:
   Modem(uint32_t baudRate);
   ~Modem();
+  // Only at the end of a wake. The next deep-sleep boot constructs a new driver.
+  void endSession() {
+    _initialized = false;
+    ModemSerial.end();
+  }
   bool isInitialized() const { return _initialized; }
   bool sendCommand(const char* command);
   String readResponse(unsigned long timeout);
