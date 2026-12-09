@@ -45,7 +45,9 @@ static uint64_t timerSleepUs([[maybe_unused]] bool keep_timer) {
   const uint64_t now = esp_rtc_get_time_us();
   if (keep_timer && next_timer_wake_rtc_us != 0) {
     const uint64_t remaining = next_timer_wake_rtc_us > now ? next_timer_wake_rtc_us - now : 0;
-    sleep_us = min(sleep_us, max(remaining, (uint64_t)KEPT_TIMER_MIN_SLEEP_US));
+    // Preserve the original deadline only when it is within the supported sleep interval.
+    if (remaining <= (uint64_t)RefreshInterval::MAX_SERVER_SECONDS * SLEEP_uS_TO_S_FACTOR)
+      sleep_us = max(remaining, (uint64_t)KEPT_TIMER_MIN_SLEEP_US);
   }
   next_timer_wake_rtc_us = now + sleep_us;
 #endif
