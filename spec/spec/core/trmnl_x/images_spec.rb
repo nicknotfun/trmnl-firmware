@@ -128,6 +128,25 @@ RSpec.describe "TRMNL X images", env: "TRMNL_X" do
   end
 
   describe "XCache" do
+    it "does not display or cache a PNG with a valid header and an incomplete pixel stream" do
+      m = dev.mock
+      pixels = levels(0, 1)
+      png = TrmnlSim::Images.png_image(pixels, w, h, bits: 1)
+      url = m.set_file("/img/repair.png", "image/png", png.byteslice(0, png.bytesize / 2))
+      m.display = { image_url: url, filename: "plugin-repair", refresh_rate: 300 }
+      dev.boot_asleep do |s|
+        s.wait(state: "deep_sleep", timeout: 15)
+        before = s.status["display_refreshes"]
+        m.next_request("/img/repair.png", timeout: 15) { s.wake }
+        s.wait(state: "deep_sleep", timeout: 20, settle_ms: 300)
+        expect(s.status["display_refreshes"]).to eq(before)
+        m.set_file("/img/repair.png", "image/png", png)
+        m.next_request("/img/repair.png", timeout: 15) { s.wake }
+        s.wait(state: "deep_sleep", timeout: 20, settle_ms: 300)
+        expect(s).to show_image(TrmnlSim::Images.expected_gray(pixels, w, h, bits: 1), tolerance: 64, max_ratio: 0)
+      end
+    end
+
     it "same image again is not downloaded or redrawn" do
       m = dev.mock
       m.set_png("one", TrmnlX.digits("1"))
