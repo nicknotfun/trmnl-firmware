@@ -29,7 +29,7 @@
 #include "esp_rtc_time.h"
 #include "rtc_wake_stub_trmnl_x.h"
 #endif
-void frameDeepSleep(uint32_t time_to_sleep);
+void frameDeepSleep();
 
 #define AWAKE_TIME_LIMIT_MS (20 * 60 * 1000) // longer than the 15 minute Wi-Fi portal
 
@@ -38,6 +38,8 @@ void frameDeepSleep(uint32_t time_to_sleep);
 
 // RTC time of the last sleep's timer, 0 if none
 RTC_DATA_ATTR static uint64_t next_timer_wake_rtc_us = 0;
+// Preserved across ignored touch wakes. An ordinary reset starts a new measurement.
+RTC_DATA_ATTR static uint64_t last_sleep_rtc_us = 0;
 #endif
 
 // The refresh interval, or (keep_timer) the time left on the last sleep's timer
@@ -52,7 +54,6 @@ static uint64_t timerSleepUs([[maybe_unused]] bool keep_timer) {
     if (remaining <= (uint64_t)RefreshInterval::MAX_SERVER_SECONDS * SLEEP_uS_TO_S_FACTOR)
       sleep_us = max(remaining, (uint64_t)KEPT_TIMER_MIN_SLEEP_US);
   }
-  next_timer_wake_rtc_us = now + sleep_us;
 #endif
   return sleep_us;
 }
@@ -104,18 +105,33 @@ static void enterSleep(bool keep_timer) {
 #endif
 
   filesystem_deinit();
-  const uint64_t sleep_us = timerSleepUs(keep_timer);
+  const uint64_t requested_us = timerSleepUs(keep_timer);
+  const uint64_t sleep_us = armSleepTimer(requested_us, (uint64_t)SHORT_TERM_SLOW_RETRY_INTERVAL * SLEEP_uS_TO_S_FACTOR,
+                                          [](uint64_t us) { return esp_sleep_enable_timer_wakeup(us) == ESP_OK; });
+  if (!sleep_us) {
+    // Deep sleep without a timer could strand an unattended panel permanently.
+    Log_error_serial("Unable to arm wake timer, restarting after a delay");
+    preferences.end();
+    delay(30000);
+    ESP.restart();
+    return;
+  }
+#ifdef BOARD_TRMNL_X
+  const uint64_t now = esp_rtc_get_time_us();
+  if (!keep_timer) last_sleep_rtc_us = now;
+  next_timer_wake_rtc_us = now + sleep_us;
+#else
+  if (!keep_timer) preferences.putUInt(PREFERENCES_LAST_SLEEP_TIME, systemClock().getTime());
+#endif
   uint32_t time_to_sleep = sleep_us / SLEEP_uS_TO_S_FACTOR;
   iPrevWakeTime = millis() - startup_time; // save for statistics
   Log.info("%s [%d]: total awake time - %d ms\r\n", __FILE__, __LINE__, iPrevWakeTime);
   Log.info("%s [%d]: time to sleep - %d\r\n", __FILE__, __LINE__, time_to_sleep);
-  if (!keep_timer) preferences.putUInt(PREFERENCES_LAST_SLEEP_TIME, systemClock().getTime());
   preferences.end();
 #ifdef BOARD_TRMNL_FRAME
-  frameDeepSleep(time_to_sleep);
+  frameDeepSleep();
 #endif
 
-  esp_sleep_enable_timer_wakeup(sleep_us);
   // Configure GPIO pin for wakeup
 #if CONFIG_IDF_TARGET_ESP32
 #define BUTTON_PIN_BITMASK(GPIO) (1ULL << GPIO)  // 2 ^ GPIO_NUMBER in hex
@@ -175,6 +191,10 @@ void goToSleepKeepingTimer(void) {
 #endif
 
 void updateTimeSinceSleep(void) {
+#ifdef BOARD_TRMNL_X
+  systemClock().setTimeFromNTP();
+  time_since_sleep = rtcSleepDurationSeconds(esp_rtc_get_time_us(), last_sleep_rtc_us);
+#else
   if (systemClock().setTimeFromNTP()) {
     const uint32_t last_sleep = preferences.getUInt(PREFERENCES_LAST_SLEEP_TIME, 0);
     time_since_sleep = sleepDurationSeconds(systemClock().getTime(), last_sleep);
@@ -183,6 +203,7 @@ void updateTimeSinceSleep(void) {
     Log.info("%s [%d]: Time wasn't synced.\r\n", __FILE__, __LINE__);
   }
 
+#endif
   Log.info("%s [%d]: Time since last sleep: %d\r\n", __FILE__, __LINE__, time_since_sleep);
 }
 
