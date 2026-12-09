@@ -23,6 +23,7 @@
 
 #ifdef TRMNL_FASTEPD_PARTIAL
 #include <esp_rom_crc.h>
+#include <esp_system.h>
 #include <filesystem.h>
 #include <partial_refresh.h>
 #endif
@@ -562,13 +563,33 @@ static const uint32_t SLOW_POWER_ON_MS = 200;
 #ifdef TRMNL_FASTEPD_PARTIAL
 static RTC_DATA_ATTR PartialRefresh::History history = {};
 
+static bool profile_unchanged() {
+  return apiDisplayResult.received && apiDisplayResult.response.temp_profile == iTempProfile &&
+         apiDisplayResult.response.missing_clock_fix == bMissingClockFix && bbep.getRotation() == 0;
+}
+
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+// A successful full draw can be skipped on the next identical request, even for grayscale.
+// Only a verified monochrome draw can seed a differential update.
+bool display_can_skip_verified() {
+  return wakeup_reason == ESP_SLEEP_WAKEUP_TIMER && esp_reset_reason() == ESP_RST_DEEPSLEEP &&
+         !stay_awake_for_touchbar && special_function == SF_NONE && profile_unchanged();
+}
+#endif
+
 // The e-paper survives deep sleep, the FastEPD buffers do not. Never use a buffer seeded by
 // a menu or touch indicator as the previous playlist image.
 static PartialRefresh::Action compare_visible_frame() {
   using namespace PartialRefresh;
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+  if (!display_can_skip_verified() || !history.valid || !DisplayedImage::exists() ||
+      !image_hash::isPath(DisplayedImage::get()))
+    return Action::Clean;
+#else
   if (!history.canRestore(DisplayedImage::exists(), wakeup_reason == ESP_SLEEP_WAKEUP_TIMER,
                           stay_awake_for_touchbar || special_function != SF_NONE))
     return Action::Full;
+#endif
 
   uint8_t *old = nullptr;
   const size_t len = filesystem_read_and_allocate(DisplayedImage::get(), &old);
@@ -582,10 +603,22 @@ static PartialRefresh::Action compare_visible_frame() {
   free(old);
   if (!restored) {
     bbep.setPreviousMode(BB_MODE_NONE);
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+    Log_info("FastEPD: previous PNG unavailable or invalid, cleaning panel");
+    return Action::Clean;
+#else
     return Action::Full;
+#endif
   }
-  return compare(bbep.previousBuffer(), bbep.currentBuffer(), size_t(bbep.width() / 8) * bbep.height(),
-                 history.partials);
+  const size_t bytes = size_t(bbep.width() / 8) * bbep.height();
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+  const Decision decision = compareVerified(bbep.previousBuffer(), bbep.currentBuffer(), bytes, history.partials);
+  Log_info("FastEPD: %u/%u pixels changed, %u prior partials", unsigned(decision.changed), unsigned(bytes * 8),
+           unsigned(history.partials));
+  return decision.action;
+#else
+  return compare(bbep.previousBuffer(), bbep.currentBuffer(), bytes, history.partials);
+#endif
 }
 #endif
 
@@ -644,13 +677,16 @@ ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bW
 #ifdef TRMNL_FASTEPD_PARTIAL
   using PartialRefresh::Action;
   // Reject both sides of a panel profile change, and require a native, unrotated 1-bit frame.
-  const bool track = playlistFrame && bWait && !bSkipClear && apiDisplayResult.received &&
+  const bool track = playlistFrame && bWait && !bSkipClear && profile_unchanged() &&
                      !apiDisplayResult.response.maximum_compatibility && iTempProfile == TEMP_PROFILE_DEFAULT &&
-                     apiDisplayResult.response.temp_profile == TEMP_PROFILE_DEFAULT &&
-                     apiDisplayResult.response.missing_clock_fix == bMissingClockFix && bbep.getRotation() == 0 &&
                      PartialRefresh::supportsGeometry(bbep.width(), bbep.height()) && bbep.getMode() == BB_MODE_1BPP &&
                      PartialRefresh::nativeMono(image_buffer, data_size, bbep.width(), bbep.height());
-  const Action action = track ? compare_visible_frame() : Action::Full;
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+  const Action fallback = playlistFrame ? Action::Clean : Action::Full;
+#else
+  const Action fallback = Action::Full;
+#endif
+  const Action action = track ? compare_visible_frame() : fallback;
   // FastEPD mutates the previous buffer before the panel confirms success.
   history.valid = false;
 #endif

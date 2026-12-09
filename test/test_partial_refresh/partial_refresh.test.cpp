@@ -1,6 +1,7 @@
 #include <initializer_list>
 #include <partial_refresh.h>
 #include <unity.h>
+#include <vector>
 
 using namespace PartialRefresh;
 
@@ -79,6 +80,55 @@ void test_clean_on_eighth_change_without_charging_identical_frames() {
   TEST_ASSERT_EQUAL_UINT8(0, state.partials);
 }
 
+void test_verified_rejects_invalid_or_aliased_buffers_before_reading() {
+  const uint8_t before = 0, after = 1;
+  TEST_ASSERT_TRUE(compareVerified(nullptr, &after, 1, 0).action == Action::Clean);
+  TEST_ASSERT_TRUE(compareVerified(&before, nullptr, 1, 0).action == Action::Clean);
+  TEST_ASSERT_TRUE(compareVerified(&before, &before, 1, 0).action == Action::Clean);
+  TEST_ASSERT_TRUE(compareVerified(&before, &after, 0, 0).action == Action::Clean);
+  TEST_ASSERT_TRUE(compareVerified(&before, &after, SIZE_MAX / 8 + 1, 0).action == Action::Clean);
+}
+
+void test_verified_cleans_at_twenty_percent() {
+  const uint8_t before[5] = {};
+  uint8_t after[5] = {0x7f}; // 7 of 40 pixels
+  TEST_ASSERT_TRUE(compareVerified(before, after, sizeof(before), 0).action == Action::Partial);
+  after[0] = 0xff;
+  const Decision boundary = compareVerified(before, after, sizeof(before), 0);
+  TEST_ASSERT_TRUE(boundary.action == Action::Clean);
+  TEST_ASSERT_EQUAL_UINT32(8, boundary.changed);
+  after[4] = 0x80;
+  const Decision above = compareVerified(before, after, sizeof(before), 0);
+  TEST_ASSERT_TRUE(above.action == Action::Clean);
+  TEST_ASSERT_EQUAL_UINT32(9, above.changed);
+}
+
+void test_verified_skips_identical_frames_even_when_clean_is_due() {
+  const uint8_t before = 0xff;
+  uint8_t after = 0xfe;
+  TEST_ASSERT_TRUE(compareVerified(&before, &after, 1, 6).action == Action::Partial);
+  const Decision eighth = compareVerified(&before, &after, 1, 7);
+  TEST_ASSERT_TRUE(eighth.action == Action::Clean);
+  TEST_ASSERT_EQUAL_UINT32(1, eighth.changed);
+  after = before;
+  const Decision same = compareVerified(&before, &after, 1, 7);
+  TEST_ASSERT_TRUE(same.action == Action::Skip);
+  TEST_ASSERT_EQUAL_UINT32(0, same.changed);
+}
+
+void test_verified_sample_spans_every_row_without_changing_default_policy() {
+  const size_t bytes = 1872 * 1404 / 8;
+  const std::vector<uint8_t> before(bytes, 0x55);
+  std::vector<uint8_t> after(bytes, 0x54);
+  // Change one pixel per byte, then add changes in the opposite direction for a 13.4% total.
+  for (size_t i = 0; i < 352191 - bytes; ++i)
+    after[i] = 0x56;
+  const Decision sample = compareVerified(before.data(), after.data(), bytes, 0);
+  TEST_ASSERT_TRUE(sample.action == Action::Partial);
+  TEST_ASSERT_EQUAL_UINT32(352191, sample.changed);
+  TEST_ASSERT_TRUE(compare(before.data(), after.data(), bytes, 0) == Action::Full);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_direct_drive_geometry_matches_the_fast_epd_row_loop);
@@ -86,5 +136,9 @@ int main() {
   RUN_TEST(test_small_changes_in_both_directions_and_large_changes);
   RUN_TEST(test_first_wake_overlay_interaction_and_failure_never_restore);
   RUN_TEST(test_clean_on_eighth_change_without_charging_identical_frames);
+  RUN_TEST(test_verified_rejects_invalid_or_aliased_buffers_before_reading);
+  RUN_TEST(test_verified_cleans_at_twenty_percent);
+  RUN_TEST(test_verified_skips_identical_frames_even_when_clean_is_due);
+  RUN_TEST(test_verified_sample_spans_every_row_without_changing_default_policy);
   return UNITY_END();
 }

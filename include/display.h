@@ -71,6 +71,10 @@ void display_init(void);
 void display_set_power_good_timeout_ms(uint32_t ms);
 #endif
 
+#if defined(TRMNL_FASTEPD_PARTIAL) && defined(TRMNL_VERIFIED_PARTIAL_REFRESH)
+bool display_can_skip_verified();
+#endif
+
 /**
  * @brief Function to reset the display
  * @param none

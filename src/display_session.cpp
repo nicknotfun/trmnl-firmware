@@ -466,6 +466,16 @@ static ApiDisplayInputs loadApiDisplayInputs(Preferences &preferences, float bat
   return inputs;
 }
 
+// Verified partial refresh requires both images to pass the SHA-256 check.
+// Other profiles retain their existing playlist behavior.
+static bool comparisonCandidate(const char *path) {
+#if defined(TRMNL_FASTEPD_PARTIAL) && defined(TRMNL_VERIFIED_PARTIAL_REFRESH)
+  return image_hash::isPath(path);
+#else
+  return true;
+#endif
+}
+
 https_request_err_e downloadAndShow(float batteryVoltage) {
   image_err_e png_res = PNG_DECODE_ERR;
   bmp_err_e bmp_res = BMP_NOT_BMP;
@@ -499,7 +509,11 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
   if (!status && result == HTTPS_SUCCESS) { // this means we already have this image stored in SPIFFS
     char szTemp[IMAGE_PATH_SIZE];
     filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), szTemp);
-    if (DisplayedImage::matches(szTemp)) {
+    bool unchanged = DisplayedImage::matches(szTemp);
+#if defined(TRMNL_FASTEPD_PARTIAL) && defined(TRMNL_VERIFIED_PARTIAL_REFRESH)
+    if (unchanged && image_hash::isPath(szTemp)) unchanged = display_can_skip_verified();
+#endif
+    if (unchanged) {
       // We just displayed the same image, don't refresh the display
       Log.info("%s [%d]: The image hasn't changed since the last wakeup, don't refresh the display.\r\n", __FILE__,
                __LINE__);
@@ -539,7 +553,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     const auto read = readCachedFrame(szTemp, &buffer, content_size);
     if (read != HTTPS_NO_ERR) return read;
     Log.info("%s [%d]: Decoding image...\r\n", __FILE__, __LINE__);
-    const auto draw = display_show_image(buffer, content_size, true, false, true);
+    const auto draw = display_show_image(buffer, content_size, true, false, comparisonCandidate(szTemp));
     free(buffer);
     buffer = nullptr;
     if (draw != ImageDrawResult::Shown) return drawFailure(draw, szTemp);
@@ -625,8 +639,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
   }
   if (png_res == PNG_NO_ERR && (isPNG || isJPEG)) {
     Log.info("%s [%d]: Decoding %s\r\n", __FILE__, __LINE__, (isPNG) ? "png" : "jpeg");
-    const auto draw =
-      display_show_image(buffer, content_size, true, false, true); // the decoders leave the buffer intact
+    const auto draw = display_show_image(buffer, content_size, true, false, comparisonCandidate(imagePath));
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
     Log.info("%s [%d]: Writing %s to SPIFFS\r\n", __FILE__, __LINE__, imagePath);
     filesystem_purge_old_file(imagePath); // try to delete the old version or older than 24h
