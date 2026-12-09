@@ -2,6 +2,11 @@
 #include <config.h>
 #include <filesystem.h>
 #include <inttypes.h>
+#ifdef PARALLEL_EPD
+#include <image_cache.h>
+
+#include "displayed_image.h"
+#endif
 #include <trmnl_log.h>
 
 #if defined(PARALLEL_EPD)
@@ -52,7 +57,9 @@ void filesystem_deinit(void) { FS.end(); }
  * @param out_buffer pointer to pointer of the output buffer
  * @return filesize in bytes or 0 if failed
  */
-size_t filesystem_read_and_allocate(const char *name, uint8_t **out_buffer) {
+size_t filesystem_read_and_allocate(const char *name, uint8_t **out_buffer, FileReadError *error) {
+  if (error) *error = FileReadError::Unavailable;
+  *out_buffer = nullptr;
   uint8_t *buffer;
   size_t size;
 
@@ -62,6 +69,7 @@ size_t filesystem_read_and_allocate(const char *name, uint8_t **out_buffer) {
     if (file) {
       size = file.size();
       if (size == 0) {
+        if (error) *error = FileReadError::InvalidData;
         Log_error("File %s is empty", name);
         file.close();
         return 0;
@@ -72,11 +80,16 @@ size_t filesystem_read_and_allocate(const char *name, uint8_t **out_buffer) {
       buffer = (uint8_t *)malloc(size);
 #endif
       if (!buffer) {
+        if (error) *error = FileReadError::NoMemory;
         Log_error("Failed to allocate %d bytes", (int)size);
         file.close();
         return 0;
       }
-      file.readBytes((char *)buffer, size);
+      if (file.readBytes((char *)buffer, size) != size) {
+        free(buffer);
+        file.close();
+        return 0;
+      }
       *out_buffer = buffer;
       file.close();
       return size;
@@ -101,8 +114,7 @@ bool filesystem_read_from_file(const char *name, uint8_t *out_buffer, size_t siz
     Log_info("file %s exists", name);
     File file = FS.open(name, FILE_READ);
     if (file) {
-      file.readBytes((char *)out_buffer, size);
-      return true;
+      return file.readBytes((char *)out_buffer, size) == size;
     } else {
       Log_error("File %s open error", name);
       return false;
@@ -123,7 +135,7 @@ void filesystem_purge_old_file(const char *name) {
   uint32_t timestamp;
   time_t now;
   File rootDir;
-  char *s, szTemp[32];
+  char szTemp[36];
   bool bDel;
 
   time(&now); // get the current epoch time
@@ -137,13 +149,23 @@ void filesystem_purge_old_file(const char *name) {
       continue;
     }
 
-    s = (char *)file.name();
+    const char *s = file.name();
 
     timestamp = filesystem_extract_timestamp(s);
     bDel = false;
 
-    strcpy(szTemp, "/"); // needed on this file operation
-    strcat(szTemp, file.name());
+    if (strlen(s) + 2 > sizeof(szTemp)) continue;
+    snprintf(szTemp, sizeof(szTemp), "/%s", s);
+#ifdef PARALLEL_EPD
+    if (image_cache::protect(szTemp, DisplayedImage::get(), name)) continue;
+    // Bound the hash cache even without NTP. Only prune known cache files.
+    if (image_cache::isHashedPng(szTemp)) {
+      file.close();
+      FS.remove(szTemp);
+      continue;
+    }
+    if (!timestamp) continue;
+#endif
 
     Log_info("Comparing name %s with %s, timestamp %" PRIu32 ", current time %" PRIu32, name, file.name(), timestamp,
              (uint32_t)now);
@@ -383,7 +405,7 @@ void filesystem_fix_filename(const char *src, char *dest) {
     strcpy(&dest[8],
            &src[iLen - 17]); // get the prefix name and unique id plus timestamp (e.g. mashup-066cc3-1771674964)
   } else {
-    strncpy(&dest[1], src, 31); // use it as-is
+    memcpy(&dest[1], src, iLen + 1); // include the terminator for 31-character names
   }
 } /* filesystem_fix_filename() */
 
@@ -430,7 +452,11 @@ uint8_t *display_read_file(const char *filename, int *file_size) {
     *file_size = 0;
     return nullptr;
   }
-  f.read(buffer, *file_size);
+  if (f.read(buffer, *file_size) != (size_t)*file_size) {
+    free(buffer);
+    buffer = nullptr;
+    *file_size = 0;
+  }
   f.close();
   return buffer;
 } /* display_read_file() */
