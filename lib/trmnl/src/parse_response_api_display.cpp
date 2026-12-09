@@ -60,3 +60,11 @@ ApiDisplayResponse parseResponse_apiDisplay(String &payload) {
       .verbose_logging = doc["verbose_logging"] | "",
       .power_good_timeout = doc["power_good_timeout"] | 0u};
 }
+
+bool restrictLocalDisplayResponse(ApiDisplayResponse &response) {
+  response.update_firmware = false;
+  response.reset_firmware = false;
+  response.firmware_url = "";
+  response.verbose_logging = "";
+  return response.status != 500;
+}

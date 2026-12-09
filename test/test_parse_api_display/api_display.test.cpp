@@ -83,6 +83,22 @@ void test_parseResponse_apiDisplay_power_good_timeout_defaults_to_zero(void) {
   TEST_ASSERT_EQUAL_UINT32(0, parseResponse_apiDisplay(input).power_good_timeout);
 }
 
+void test_local_policy_keeps_content_and_blocks_remote_maintenance(void) {
+  String input = R"({"filename":"screen","refresh_rate":60,"update_firmware":true,"reset_firmware":true,
+                     "firmware_url":"http://example.org/firmware","verbose_logging":"debug"})";
+  auto response = parseResponse_apiDisplay(input);
+  TEST_ASSERT_TRUE(response.update_firmware);
+  TEST_ASSERT_TRUE(restrictLocalDisplayResponse(response));
+  TEST_ASSERT_FALSE(response.update_firmware);
+  TEST_ASSERT_FALSE(response.reset_firmware);
+  TEST_ASSERT_TRUE(response.firmware_url.length() == 0);
+  TEST_ASSERT_TRUE(response.verbose_logging.length() == 0);
+  TEST_ASSERT_EQUAL_STRING("screen", response.filename.c_str());
+  TEST_ASSERT_EQUAL_UINT32(60, response.refresh_rate);
+  response.status = 500;
+  TEST_ASSERT_FALSE(restrictLocalDisplayResponse(response));
+}
+
 void setUp(void) {
   // set stuff up here
 }
@@ -93,6 +109,7 @@ void tearDown(void) {
 
 void process() {
   UNITY_BEGIN();
+  RUN_TEST(test_local_policy_keeps_content_and_blocks_remote_maintenance);
   RUN_TEST(test_parseResponse_apiDisplay_success);
   RUN_TEST(test_parseResponse_apiDisplay_deserializationError);
   RUN_TEST(test_parseResponse_apiDisplay_treats_unknown_sf_as_none);

@@ -59,6 +59,15 @@ ApiDisplayResult fetchApiDisplay(ApiDisplayInputs &apiDisplayInputs) {
         .error_detail = "JSON parse failed with error: " + apiResponse.error_detail,
         .received = false};
   }
+#ifdef TRMNL_LOCAL_SERVER
+  if (!restrictLocalDisplayResponse(apiResponse)) {
+    return ApiDisplayResult{
+        .error = HTTPS_RESPONSE_CODE_INVALID,
+        .response = {},
+        .error_detail = "Local server reported a display error",
+        .received = false};
+  }
+#endif
   return ApiDisplayResult{
       .error = https_request_err_e::HTTPS_NO_ERR, .response = apiResponse, .error_detail = "", .received = true};
 }
