@@ -370,6 +370,10 @@ String Modem::waitForResponse(const String& expected, unsigned long timeoutMs) {
       acc += (char)ModemSerial.read();
     }
     if (acc.indexOf(expected) >= 0) return acc;
+#if defined(TRMNL_LOCAL_SERVER)
+    if (expected == "WIFI GOT IP" &&
+        (acc.indexOf("\nFAIL\r") >= 0 || acc.indexOf("\nERROR\r") >= 0)) return "";
+#endif
     delay(5);
   }
   return "";  // timeout — marker not found
