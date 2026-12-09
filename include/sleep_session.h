@@ -17,7 +17,7 @@ void goToSleep(void);
 void goToSleepKeepingTimer(void);
 #endif
 
-/** Sync the clock from NTP and set time_since_sleep from the time goToSleep saved (0 when unsynced). */
+/** Sync the clock and set time_since_sleep. The X measures elapsed RTC time even without NTP. */
 void updateTimeSinceSleep(void);
 
 /** Deep sleep until button only (no timer). Currently has no callers (wifiErrorDeepSleep now
