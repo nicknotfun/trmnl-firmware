@@ -67,8 +67,10 @@ void bl_init(void) {
   wifiSessionConnect(wake.showErrorsNow);
   updateTimeSinceSleep();
   ensureDeviceSetUp(); // may sleep
+#if TRMNL_LOG_UPLOADS
   submitStoredLogs();
   log_retry = true;
+#endif
 
   // OTA checking, image checking and drawing
   showScreen(wake.showErrorsNow);
