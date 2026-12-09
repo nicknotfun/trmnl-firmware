@@ -293,6 +293,7 @@ void display_set_light_sleep(uint8_t enabled) {
 
 // Clear any ghosting on the X display by wiping it black/white many times
 void display_wipe(void) {
+  DisplayedImage::cover();
 #ifdef BB_EPAPER
 
 #ifdef BOARD_TRMNL_4CLR
@@ -355,6 +356,7 @@ void display_sleep(uint32_t u32Millis) {
  * @return none
  */
 void display_reset(void) {
+  DisplayedImage::cover();
   Log_info("e-Paper Clear start");
   bbep.fillScreen(BBEP_WHITE);
 #ifdef BB_EPAPER
@@ -385,9 +387,10 @@ uint16_t display_height() { return bbep.height(); }
 uint16_t display_width() { return bbep.width(); }
 
 // Draws a PNG, JPEG, Group5 or BMP image into the panel driver and picks the refresh mode it needs;
-// false when there was no memory to draw it
-static bool draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, bool *pAlloc) {
-  bool isPNG = data_size >= 4 && MOTOLONG(image_buffer) == (int32_t)0x89504e47;
+// distinguish malformed input from allocation failure so only bad cache entries are evicted
+static ImageDrawResult draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, bool *pAlloc) {
+  if (!image_buffer || data_size < 4) return ImageDrawResult::InvalidImage;
+  bool isPNG = MOTOLONG(image_buffer) == (int32_t)0x89504e47;
   auto width = display_width();
   auto height = display_height();
   bool bAlloc = false;
@@ -400,10 +403,11 @@ static bool draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, 
 #ifdef BB_EPAPER
   display_select_one_bit_panel();
 #endif // BB_EPAPER
-  if (isPNG == true && data_size < MAX_IMAGE_SIZE) {
+  if (isPNG) {
+    if (data_size > MAX_IMAGE_SIZE || data_size < 33) return ImageDrawResult::InvalidImage;
     Log_info("Drawing PNG");
     iRefreshMode = png_to_epd(image_buffer, data_size, false);
-    if (iRefreshMode < 0) return false; // no decoder memory, no frame buffer, or PNGdec rejected the file
+    if (iRefreshMode < 0) return decodeFailure(iRefreshMode);
 #ifdef BOARD_TRMNL_FRAME
     // png_to_epd() leaves its framebuffer for FrameUpdate(); refresh_epaper() frees it after the update so the
     // next image doesn't allocate a second one
@@ -412,10 +416,11 @@ static bool draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, 
   } else if (MOTOSHORT(image_buffer) == 0xffd8) {
     Log_info("Drawing JPEG");
     iRefreshMode = jpeg_to_epd(image_buffer, data_size);
-    if (iRefreshMode < 0) return false; // no decoder memory, or the JPEG does not fit the panel
+    if (iRefreshMode < 0) return decodeFailure(iRefreshMode);
   } else // uncompressed BMP or Group5 compressed image
   {
     if (*(uint16_t *)image_buffer == BB_BITMAP_MARKER) {
+      if (data_size < 8) return ImageDrawResult::InvalidImage;
       // G5 compressed image
       BB_BITMAP *pBBB = (BB_BITMAP *)image_buffer;
 #ifdef BB_EPAPER
@@ -424,7 +429,7 @@ static bool draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, 
 #endif // !BOARD_TRMNL_FRAME
       if (bbep.allocBuffer(false) != BBEP_SUCCESS) {
         Log_info("Error allocating bb_epaper frame buffer");
-        return false;
+        return ImageDrawResult::NoMemory;
       }
       bAlloc = true;
 #endif
@@ -444,8 +449,11 @@ static bool draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, 
 #endif // BOARD_TRMNL_X
     } else {
          // This work-around is due to a lack of RAM; the correct method would be to use loadBMP()
+      if (data_size < 62 || image_buffer[0] != 'B' || image_buffer[1] != 'M') return ImageDrawResult::InvalidImage;
       const int iBmpWidth = image_buffer[18] | (image_buffer[19] << 8);
       const int iBmpHeight = image_buffer[22] | (image_buffer[23] << 8);
+      if (iBmpWidth == 0 || iBmpHeight == 0 || (iBmpWidth / 8) * iBmpHeight > data_size - 62)
+        return ImageDrawResult::InvalidImage;
       bmpNormalizePolarity(image_buffer, image_buffer + 62,
                            (iBmpWidth / 8) * iBmpHeight); // palette may be [white, black]
       flip_image(image_buffer + 62, iBmpWidth, iBmpHeight, false); // fix bottom-up bitmap images
@@ -462,7 +470,7 @@ static bool draw_image(uint8_t *image_buffer, int data_size, int *pRefreshMode, 
   }
   *pRefreshMode = iRefreshMode;
   *pAlloc = bAlloc;
-  return true;
+  return ImageDrawResult::Shown;
 }
 
 // Saves the temperature profile the server asked for, when it changed
@@ -545,7 +553,7 @@ static bool refresh_epaper(int iRefreshMode, bool bWait, bool bAlloc) {
 // Power good came after 33 ms on our desk TRMNL X
 static const uint32_t SLOW_POWER_ON_MS = 200;
 
-static void refresh_fastepd(bool bSkipClear) {
+static bool refresh_fastepd(bool bSkipClear) {
   {
     int rc = bbep.setCustomMatrix(u8_graytable, sizeof(u8_graytable));
     Log_info("%s [%d]: setCustomMatrix returned %d\r\n", __FILE__, __LINE__, rc);
@@ -572,10 +580,9 @@ static void refresh_fastepd(bool bSkipClear) {
     }
     if (rc == BBEP_SUCCESS) rc = bbep.fullUpdate(iClearMode, false);
     if (rc != BBEP_SUCCESS) {
-      DisplayedImage::fail(); // redraw on the next wake
       Log_error("FastEPD reported error %d; potentially a hardware fault", rc);
     }
-    //   }
+    return rc == BBEP_SUCCESS;
   }
 }
 #endif // BB_EPAPER
@@ -583,17 +590,18 @@ static void refresh_fastepd(bool bSkipClear) {
 /**
  * @brief Function to show the image on the display
  * @param image_buffer pointer to the uint8_t image buffer
- * @return none
+ * @return Shown only after the driver accepts the complete frame
  */
-void display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool bSkipClear) {
+ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool bSkipClear) {
   int iRefreshMode;
   bool bAlloc;
 
   Log_info("display_show_image start");
   Log_info("maximum_compatibility = %d\n", apiDisplayResult.response.maximum_compatibility);
-  if (!draw_image(image_buffer, data_size, &iRefreshMode, &bAlloc)) {
-    return;
-  }
+  const auto decoded = draw_image(image_buffer, data_size, &iRefreshMode, &bAlloc);
+  if (decoded != ImageDrawResult::Shown) return decoded;
+  // Once the driver starts driving pixels, the old image is no longer a safe match.
+  DisplayedImage::cover();
   Log_info("Display refresh start");
   save_temp_profile_from_api();
   save_missing_clock_fix_from_api();
@@ -601,17 +609,16 @@ void display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool b
 #ifndef BOARD_TRMNL_FRAME
   iRefreshMode = choose_refresh_mode(iRefreshMode, &bWait);
 #endif // !BOARD_TRMNL_FRAME
-  if (!refresh_epaper(iRefreshMode, bWait, bAlloc)) {
-    return;
-  }
+  if (!refresh_epaper(iRefreshMode, bWait, bAlloc)) return ImageDrawResult::PanelFailed;
 #else
 #ifdef BOARD_TRMNL_X // the other FastEPD boards pin a FastEPD without setPowerTimeout
   display_set_power_good_timeout_ms(apiDisplayResult.received ? apiDisplayResult.response.power_good_timeout : 0);
 #endif
-  refresh_fastepd(bSkipClear);
+  if (!refresh_fastepd(bSkipClear)) return ImageDrawResult::PanelFailed;
 #endif
   iUpdateCount++;
   Log_info("display_show_image end");
+  return ImageDrawResult::Shown;
 }
 /**
  * @brief Function to got the display to the sleep
