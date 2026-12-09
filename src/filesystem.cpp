@@ -6,6 +6,7 @@
 
 #if defined(PARALLEL_EPD)
 #include <LittleFS.h>
+#include <atomic_image.h>
 #define FS LittleFS
 #else
 #include <SPIFFS.h>
@@ -18,6 +19,15 @@
  * @return bool result
  */
 bool filesystem_init(void) {
+#ifdef BOARD_TRMNL_X
+  // An X also stores the modem recovery image here. Run uncached on a
+  // transient mount fault and retry at the next normal wake.
+  if (!FS.begin(false)) {
+    Log_error_serial("LittleFS unavailable, continuing without image cache");
+    return false;
+  }
+  return true;
+#else
   if (!FS.begin(true)) {
     Log_fatal("Failed to mount filesystem");
     ESP.restart();
@@ -26,6 +36,7 @@ bool filesystem_init(void) {
     Log_info("Filesystem mounted");
     return true;
   }
+#endif
 }
 
 /**
@@ -161,6 +172,9 @@ void filesystem_purge_old_file(const char *name) {
  * @return size of written bytes
  */
 size_t filesystem_write_to_file(const char *name, uint8_t *in_buffer, size_t size) {
+#ifdef PARALLEL_EPD
+  return image_cache::replace(FS, name, in_buffer, size) ? size : 0;
+#else
   uint32_t FS_freeBytes = (FS.totalBytes() - FS.usedBytes());
   Log_info("FS free space - %" PRIu32 ", total -%zu", FS_freeBytes, FS.totalBytes());
   if (FS.exists(name)) {
@@ -203,6 +217,7 @@ size_t filesystem_write_to_file(const char *name, uint8_t *in_buffer, size_t siz
     Log_error("File open ERROR");
     return 0;
   }
+#endif
 }
 
 /**
