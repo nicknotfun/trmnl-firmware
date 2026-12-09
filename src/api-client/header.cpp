@@ -80,7 +80,9 @@ ApiDisplayInputs createApiHeaders() {
   inputs.imageCached = bUsedCachedImage;
   inputs.prevWakeTime = iPrevWakeTime;
   inputs.resetReason = resetReasonName(esp_reset_reason());
+#if TRMNL_LOG_UPLOADS
   if (last_panel_power_on_ms) inputs.diagnostics = "panel_power_ms=" + String(last_panel_power_on_ms);
+#endif
   inputs.usbStatus = power().usbStatus();
   inputs.chargingStatus = power().chargingStatus();
 

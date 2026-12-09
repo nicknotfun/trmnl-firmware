@@ -1,5 +1,6 @@
-#include "api-client/submit_log.h"
+#include <log_upload_policy.h>
 
+#if TRMNL_LOG_UPLOADS
 #include <WiFi.h>
 #include <api-client/request_headers.h>
 #include <api_request_serialization.h>
@@ -7,6 +8,8 @@
 #include <memory>
 #include <stdio.h>
 #include <wifi_network.h>
+
+#include "api-client/submit_log.h"
 
 #ifdef BOARD_TRMNL_X
 #include <globals.h>
@@ -88,3 +91,4 @@ bool submitLogToApi(LogApiInput &input, const char *api_url) {
     },
     /*resumable=*/true);
 }
+#endif
