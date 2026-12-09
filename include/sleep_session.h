@@ -12,6 +12,9 @@
 /** Prepare peripherals, enable timer + GPIO wake, enter deep sleep. */
 void goToSleep(void);
 
+/** Finish a display session and sleep, with board-specific panel shutdown order. */
+void finishDisplayAndSleep(void);
+
 #ifdef BOARD_TRMNL_X
 /** Sleeps until the last sleep's timer. Returns without sleeping if it is already due. */
 void goToSleepKeepingTimer(void);
