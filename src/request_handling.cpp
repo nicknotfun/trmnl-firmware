@@ -7,6 +7,7 @@
 #include <globals.h>
 #include <http_result_handling.h>
 #include <request_handling.h>
+#include <sleep_session.h>
 #include <status_screens.h>
 #include <touch_i2c_lock.h>
 #include <trmnl_log.h>
@@ -71,6 +72,9 @@ void updateFirmwareIfDue(void) {
   // OTA update checking
   if (firmwareUpdateService.isUpdateDue(apiDisplayResult.response.update_firmware,
                                         apiDisplayResult.response.firmware_url)) {
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+    cancelTimerWakeBudget(); // a deliberate OTA may take longer than a normal refresh
+#endif
     showMessageWithLogo(FW_UPDATE);
     FirmwareUpdateResult firmwareUpdateResult = firmwareUpdateService.performUpdate();
     if (firmwareUpdateResult.updated) {
