@@ -488,7 +488,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
   }
 
   if (!status && result == HTTPS_SUCCESS) { // this means we already have this image stored in SPIFFS
-    char szTemp[36];
+    char szTemp[IMAGE_PATH_SIZE];
     filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), szTemp);
     if (DisplayedImage::matches(szTemp)) {
       // We just displayed the same image, don't refresh the display
@@ -498,6 +498,10 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
       return result;
     }
     if (!filesystem_file_exists(szTemp)) {
+#ifdef PARALLEL_EPD
+      // A BMP fallback can never satisfy a content-addressed PNG request.
+      if (image_hash::isPath(szTemp)) return HTTPS_WRONG_IMAGE_SIZE;
+#endif
       // BMPs aren't cached under their filename (e.g. after a sleep special function); redraw /current.bmp
       buffer = nullptr;
       size_t current_size = 0;
@@ -597,6 +601,12 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     Log.info("%s [%d]: Received successfully; WiFi off.\r\n", __FILE__, __LINE__);
   }
 
+  char imagePath[IMAGE_PATH_SIZE];
+  filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), imagePath);
+#ifdef PARALLEL_EPD
+  // Reject before parsing, driving the panel, evicting old files, or publishing the cache entry.
+  if (!filesystem_verify_image(imagePath, buffer, content_size)) return HTTPS_WRONG_IMAGE_FORMAT;
+#endif
   bool image_reverse = false;
   if (isPNG)
     png_res = parsePNGHeader(buffer, content_size); // the decoder reports nothing back
@@ -605,29 +615,27 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     png_res = PNG_NO_ERR;
   }
   if (png_res == PNG_NO_ERR && (isPNG || isJPEG)) {
-    char szTemp[36];
-    filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), szTemp);
     Log.info("%s [%d]: Decoding %s\r\n", __FILE__, __LINE__, (isPNG) ? "png" : "jpeg");
     const auto draw =
       display_show_image(buffer, content_size, true, false, true); // the decoders leave the buffer intact
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
-    Log.info("%s [%d]: Writing %s to SPIFFS\r\n", __FILE__, __LINE__, szTemp);
-    filesystem_purge_old_file(szTemp); // try to delete the old version or older than 24h
-    if (filesystem_write_to_file(szTemp, buffer, content_size) != content_size) {
+    Log.info("%s [%d]: Writing %s to SPIFFS\r\n", __FILE__, __LINE__, imagePath);
+    filesystem_purge_old_file(imagePath); // try to delete the old version or older than 24h
+    if (filesystem_write_to_file(imagePath, buffer, content_size) != content_size) {
       // The panel changed but there is no durable copy. Keep the old NVS paths for recovery.
-      Log_error_submit("Image cache write failed: %s", szTemp);
+      Log_error_submit("Image cache write failed: %s", imagePath);
       return result == HTTPS_PLUGIN_NOT_ATTACHED ? result : HTTPS_SUCCESS;
     }
-    DisplayedImage::remember(szTemp); // current image becomes the previous image
+    DisplayedImage::remember(imagePath); // current image becomes the previous image
     String _curPath = preferences.getString(PREFERENCES_CURRENT_PATH_KEY, "");
     String _lastPath = preferences.getString(PREFERENCES_LAST_PATH_KEY, "");
-    if (!_curPath.isEmpty() && (_curPath != String(szTemp) || _lastPath.isEmpty()))
+    if (!_curPath.isEmpty() && (_curPath != String(imagePath) || _lastPath.isEmpty()))
       preferences.putString(PREFERENCES_LAST_PATH_KEY, _curPath);
-    preferences.putString(PREFERENCES_CURRENT_PATH_KEY, String(szTemp));
+    preferences.putString(PREFERENCES_CURRENT_PATH_KEY, String(imagePath));
 #ifdef BOARD_TRMNL_X
-    update_playlist_order(preferences, szTemp, _curPath.c_str());
+    update_playlist_order(preferences, imagePath, _curPath.c_str());
 #endif
-    preferences.putString(PREFERENCES_BROWSE_PATH_KEY, String(szTemp));
+    preferences.putString(PREFERENCES_BROWSE_PATH_KEY, String(imagePath));
   } else if (!isPNG && !isJPEG) {
     bmp_res = parseBMPHeader(buffer, content_size, image_reverse);
     if (bmp_res != BMP_NO_ERR) return HTTPS_WRONG_IMAGE_FORMAT;
@@ -667,11 +675,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     const auto draw = display_show_image(buffer, content_size, true);
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
     if (!filesystem_file_exists("/current.png")) writeImageToFile("/current.bmp", buffer, content_size);
-    {
-      char szTemp[36];
-      filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), szTemp);
-      DisplayedImage::remember(szTemp);
-    }
+    DisplayedImage::remember(imagePath);
 
     // Using filename from API response
     new_filename = apiDisplayResult.response.filename;

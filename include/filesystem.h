@@ -2,6 +2,13 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <image_hash.h>
+
+#ifdef PARALLEL_EPD
+constexpr size_t IMAGE_PATH_SIZE = image_hash::PATH_SIZE;
+#else
+constexpr size_t IMAGE_PATH_SIZE = 36;
+#endif
 
 /**
  * @brief Function to init the filesystem
@@ -73,14 +80,13 @@ void writeImageToFile(const char *name, uint8_t *in_buffer, size_t size);
  */
 void update_playlist_order(Preferences &preferences, const char *new_path, const char *prev_path);
 
-/**
- * @brief Function to shorten a filename (if needed) to fit the SPIFFS file length
- *        limit of 31 chars + 0 terminator, prefixing the root dir
- * @param src source filename
- * @param dest destination buffer (at least 33 bytes)
- * @return none
- */
-void filesystem_fix_filename(const char *src, char *dest);
+// Prefix the root and fit the filesystem name limit. On LittleFS a SHA-256 PNG keeps every digest bit.
+void filesystem_fix_filename(const char *src, char (&dest)[IMAGE_PATH_SIZE]);
+
+#ifdef PARALLEL_EPD
+// Check encoded PNG bytes before decoding, or accept ordinary filenames without hashing.
+bool filesystem_verify_image(const char *path, const uint8_t *data, size_t size);
+#endif
 
 /**
  * @brief Function to compare the current filename returned from the API server

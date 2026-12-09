@@ -153,6 +153,19 @@ pio pkg install -e trmnl_4clr    # TRMNL BWRY
 If you skip this step, the build may fail with `Error: Missing Arduino framework directory 'None'`.
 
 
+### Content-addressed PNG files on LittleFS
+
+When the server returns a filename of exactly 64 hexadecimal digits followed by
+`.png`, builds using `PARALLEL_EPD` verify the SHA-256 of the encoded file before displaying or caching
+it. They repeat the check when reading a cached image, including the previous frame
+for a partial refresh. Ordinary filenames retain their existing behavior.
+
+The firmware stores the whole digest in a shorter base64url form to fit LittleFS.
+Previously shortened names cannot identify a digest, so a hash-named image is
+downloaded once under its new key. An unchanged, verified image already on the
+panel can still skip both download and cache read. The digest detects mismatched
+bytes. It does not authenticate the server supplying the filename.
+
 ### Experimental partial refresh on direct-drive FastEPD panels
 
 This feature is off by default. To build it, add `-D TRMNL_PARTIAL_REFRESH` under
