@@ -6,6 +6,7 @@
 #include <display.h>
 #include <globals.h>
 #include <http_result_handling.h>
+#include <message_screens.h>
 #include <outage_policy.h>
 #include <request_handling.h>
 #include <sleep_session.h>
@@ -77,7 +78,11 @@ void updateFirmwareIfDue(void) {
 #if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
     cancelTimerWakeBudget(); // a deliberate OTA may take longer than a normal refresh
 #endif
-    showMessageWithLogo(FW_UPDATE);
+    // Complete a slow full refresh before opening or erasing the inactive slot.
+    if (!display_show_msg(storedLogoOrDefault(0), FW_UPDATE)) {
+      Log_error("Could not display firmware update notice; deferring OTA");
+      return;
+    }
     FirmwareUpdateResult firmwareUpdateResult = firmwareUpdateService.performUpdate();
     if (firmwareUpdateResult.updated) {
       showMessageWithLogo(FW_UPDATE_SUCCESS);

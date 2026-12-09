@@ -3,6 +3,9 @@
 ApiSetupResponse parseResponse_apiSetup(String &payload);
 ApiDisplayResponse parseResponse_apiDisplay(String &payload);
 
-// A local display accepts content and scheduling, never remote maintenance.
+// Only an authenticated, newer OTA may pass the local maintenance filter.
 // false means an API error, including the legacy JSON 500 reset command.
-bool restrictLocalDisplayResponse(ApiDisplayResponse &response);
+bool restrictLocalDisplayResponse(ApiDisplayResponse &response, bool authenticatedUpdate = false);
+
+// Canonicalize the signed message only for a direct, content-addressed URL.
+String localOtaMessage(const ApiDisplayResponse &response, const String &baseUrl, uint32_t currentRelease);
