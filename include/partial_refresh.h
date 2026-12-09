@@ -49,6 +49,25 @@ namespace PartialRefresh {
     }
   };
 
+  struct Decision {
+    Action action;
+    size_t changed;
+  };
+
+  // Count the entire packed frame for refresh diagnostics, including widely separated changes.
+  // Unlike the generic inclusive limit, exactly one fifth requires a clean refresh.
+  inline Decision compareVerified(const uint8_t *previous, const uint8_t *current, size_t bytes, uint8_t partials) {
+    if (!previous || !current || previous == current || !bytes || bytes > SIZE_MAX / 8) return {Action::Clean, 0};
+    size_t changed = 0;
+    for (size_t i = 0; i < bytes; ++i) {
+      const uint8_t diff = previous[i] ^ current[i];
+      if (diff) changed += __builtin_popcount(diff);
+    }
+    if (!changed) return {Action::Skip, 0};
+    const size_t limit = (bytes * 8 - 1) / 5;
+    return {partials < MAX_PARTIALS && changed <= limit ? Action::Partial : Action::Clean, changed};
+  }
+
   // Both frames must be packed one-bit pixels with the same geometry and no line padding.
   inline Action compare(const uint8_t *previous, const uint8_t *current, size_t bytes, uint8_t partials) {
     if (!previous || !current || !bytes || previous == current || bytes > SIZE_MAX / 8) return Action::Full;

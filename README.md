@@ -191,6 +191,25 @@ your panel, especially after repeated changes in one area. The driver still scan
 rows and the firmware reads and decodes an extra file. Measure energy per wake
 before estimating battery savings.
 
+#### Verified partial refresh
+
+Add `-D TRMNL_VERIFIED_PARTIAL_REFRESH` alongside `-D TRMNL_PARTIAL_REFRESH`.
+The server still sends complete PNGs. Both images must have SHA-256 filenames
+and pass verification. This mode uses a separate change limit. Serial logs
+report the changed pixel count and prior partials without logging the image.
+
+- Identical pixels skip the panel drive, including a PNG with different encoding.
+- Fewer than 20% changed pixels allow a partial refresh. At 20% or above, or after
+  seven partials, the next changed frame gets a slow full clear.
+- A reset, overlay, failed update, missing or corrupt previous image, or incompatible
+  panel profile forces a full redraw. A bad download never becomes the baseline.
+
+Compare a repeated frame, edits across many rows, a large inversion, and the eighth
+change against the source images. Also check recovery after a menu overlay and an
+interrupted update. If old text remains visible or a frame is wrong, return to
+a full-refresh build. The driver still scans rows, so time and energy
+savings require separate measurements.
+
 ### **Using VSCode plugin**
 
 1. Install VS Code: https://code.visualstudio.com
