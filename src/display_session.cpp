@@ -25,6 +25,7 @@
 #include <trmnl_log.h>
 #include <types.h>
 #include <wifi_network.h>
+#include <wifi_session.h>
 
 #include "displayed_image.h"
 
@@ -512,6 +513,11 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     return downloadAndShow(batteryVoltage);
   }
 
+#ifdef TRMNL_LOCAL_SERVER
+  // After handling screen wipes, only fresh downloads still need a connection.
+  if (!status) wifiSessionFinishTransfer();
+#endif
+
   if (!status && result == HTTPS_SUCCESS) { // this means we already have this image stored in SPIFFS
     char szTemp[IMAGE_PATH_SIZE];
     filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), szTemp);
@@ -621,7 +627,10 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     Log.info("BMP file detected");
   }
 
-  submitStoredLogs();
+#ifdef TRMNL_LOCAL_SERVER
+  wifiSessionFinishTransfer();
+#else
+  submitStoredLogs(); // the image body has arrived, before disconnecting the radio
 
   if (stay_awake_for_touchbar) {
     Log.info("Received successfully; staying awake for touch bar taps");
@@ -629,6 +638,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     WiFi.disconnect(true); // no need for WiFi, save power starting here
     Log.info("%s [%d]: Received successfully; WiFi off.\r\n", __FILE__, __LINE__);
   }
+#endif
 
   char imagePath[IMAGE_PATH_SIZE];
   filesystem_fix_filename(apiDisplayResult.response.filename.c_str(), imagePath);
