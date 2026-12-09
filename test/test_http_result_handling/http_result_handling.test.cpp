@@ -48,6 +48,8 @@ void test_timer_wake_failure_shows_the_error_after_the_limit(void) {
 }
 
 void test_error_screens(void) {
+  TEST_ASSERT_EQUAL(API_UNABLE_TO_CONNECT, requestErrorScreen(HTTPS_CONNECTION_FAILED, false));
+  TEST_ASSERT_EQUAL(WIFI_WEAK, requestErrorScreen(HTTPS_CONNECTION_FAILED, true));
   TEST_ASSERT_EQUAL(WIFI_INTERNAL_ERROR, requestErrorScreen(HTTPS_RESPONSE_CODE_INVALID, false));
   TEST_ASSERT_EQUAL(WIFI_INTERNAL_ERROR, requestErrorScreen(HTTPS_CLIENT_FAILED, true));
   TEST_ASSERT_EQUAL(IMAGE_DOWNLOAD_FAILED, requestErrorScreen(HTTPS_IMAGE_DOWNLOAD_FAILED, false));
