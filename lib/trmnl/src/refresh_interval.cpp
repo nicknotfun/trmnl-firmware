@@ -34,7 +34,13 @@ uint32_t RefreshInterval::applyLocalRetry(uint8_t attempt) {
   return localRetry;
 }
 
-uint32_t RefreshInterval::localSleepSeconds() { return localRetry ? localRetry : seconds(); }
+uint32_t RefreshInterval::localSleepSeconds(uint64_t deviceId) {
+  if (!localRetry) return seconds();
+  // Keep the first retry at five minutes. Stagger later retries without exceeding the cap.
+  const uint32_t offset = deviceId % 31;
+  if (localRetry == LOCAL_RETRY_CAP_SECONDS) return localRetry - offset;
+  return localRetry == 300 ? localRetry : localRetry + offset;
+}
 
 uint32_t RefreshInterval::applyFastPoll() {
   uint32_t streak = persistence.readUint(STREAK_KEY, 0) + 1;
