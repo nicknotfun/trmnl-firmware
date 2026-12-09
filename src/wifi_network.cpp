@@ -99,6 +99,12 @@ bool ensureWifiConnected(void) {
     return false;
   }
 
+#if defined(TRMNL_LOCAL_SERVER) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  // reconnect() reuses the driver's pinned BSSID, even if it has disappeared.
+  // Give saved personal networks the same short hint and full fallback as a fresh wake.
+  const auto creds = WifiCaptivePortal.getLastCredentials();
+  if (!creds.isEnterprise && !creds.is5GHz) return connectWithSavedCredentials();
+#endif
   WiFi.reconnect();
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_RECONNECT_TIMEOUT_MS)
