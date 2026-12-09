@@ -430,3 +430,31 @@ returns to sleep. Compare panel clearing and supply current with the full
 refresh build before testing on battery. Automatic rollback is disabled in
 the production X configuration. A merged image includes the filesystem, so
 treat it as a provisioning artifact and protect existing device data.
+
+### Signed OTA for the verified X profile
+
+Set both environment variables when building the application. Use the same P-256
+public key on every release and increase the positive 32-bit release number even
+when the upstream version is unchanged. Keep the signing key off the device.
+
+```sh
+TRMNL_OTA_PUBLIC_KEY=/path/to/public.pem TRMNL_OTA_RELEASE=1 pio run -e TRMNL_X_local_verified
+```
+
+The public key must be a PEM SubjectPublicKeyInfo file. The display reports
+`FW-OTA: TRMNL_X_local_verified:<release>:<sha256-of-public-pem>` on display
+requests. The PEM uses LF and exactly one final newline. Without the build
+variables, local builds ignore remote maintenance commands as before.
+
+For a normal successful display reply, send `update_firmware: true`, a numeric
+`firmware_release`, and a same-origin `firmware_url` ending in
+`/api/trmnl/firmware/<sha256>.bin`. Use the application `firmware.bin` only.
+Sign the ASCII text `TRMNL_X_local_verified:<release>:<sha256>` (no newline)
+with ECDSA P-256 and SHA-256. Send the DER signature as lowercase hex in
+`firmware_signature`. Both digests use lowercase hex.
+
+The device rejects unsigned, older and equal releases. It fully refreshes the
+update notice before writing the inactive slot and checks the received bytes
+against the signed digest before selecting that slot. Remote reset and verbose
+logging stay disabled. Firmware already on a device determines the security
+of its first installation. Use a trusted connection for that step.
