@@ -20,6 +20,13 @@
 #include "config.h"
 #include "displayed_image.h"
 #include "messages.h"
+
+#ifdef TRMNL_FASTEPD_PARTIAL
+#include <esp_rom_crc.h>
+#include <esp_system.h>
+#include <filesystem.h>
+#include <partial_refresh.h>
+#endif
 #ifdef PARALLEL_EPD
 FASTEPD bbep;
 #else
@@ -515,37 +522,100 @@ static bool refresh_epaper(int iRefreshMode, bool bWait, bool bAlloc) {
 // Power good came after 33 ms on our desk TRMNL X
 static const uint32_t SLOW_POWER_ON_MS = 200;
 
-static bool refresh_fastepd(bool bSkipClear) {
-  {
-    int rc = bbep.setCustomMatrix(u8_graytable, sizeof(u8_graytable));
-    Log_info("%s [%d]: setCustomMatrix returned %d\r\n", __FILE__, __LINE__, rc);
+#ifdef TRMNL_FASTEPD_PARTIAL
+static RTC_DATA_ATTR PartialRefresh::History history = {};
 
- //   if (bbep.getPreviousMode() != BB_MODE_NONE && (bbep.getMode() == BB_MODE_1BPP || bbep.getMode() ==
- //   BB_MODE_2BPP)) {
-    //       Log_info("%s [%d]: Using partial update since we have a copy of the previous image\n", __FILE__, __LINE__);
-    //       bbep.setPasses(6,6);
-    //       bbep.partialUpdate(false); // we have a previous image to diff against; use a non-flickering update
-    //   } else {
-    // bWait=false means loading screen: skip clearing passes so it appears
-    // faster. Ghosting from the previous image is acceptable since the
-    // real content refresh (bWait=true) immediately follows.
-    int iClearMode = bSkipClear                                        ? CLEAR_NONE
-                     : ((iUpdateCount & 7) == 0 || (iTempProfile > 0)) ? CLEAR_SLOW
-                                                                       : CLEAR_FAST;
-    Log_info("fullUpdate clear mode = %d\n", iClearMode);
-    uint32_t power_on_start_ms = millis();
-    rc = bbep.einkPower(1);
-    uint32_t power_on_ms = millis() - power_on_start_ms;
-    last_panel_power_on_ms = power_on_ms;
-    if (rc != BBEP_SUCCESS || power_on_ms > SLOW_POWER_ON_MS) {
-      Log_error("einkPower rc %d in %" PRIu32 " ms", rc, power_on_ms); // error level, so it is uploaded
-    }
-    if (rc == BBEP_SUCCESS) rc = bbep.fullUpdate(iClearMode, false);
-    if (rc != BBEP_SUCCESS) {
-      Log_error("FastEPD reported error %d; potentially a hardware fault", rc);
-    }
-    return rc == BBEP_SUCCESS;
+static bool profile_unchanged() {
+  return apiDisplayResult.received && apiDisplayResult.response.temp_profile == iTempProfile &&
+         apiDisplayResult.response.missing_clock_fix == bMissingClockFix && bbep.getRotation() == 0;
+}
+
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+// A successful full draw can be skipped on the next identical request, even for grayscale.
+// Only a verified monochrome draw can seed a differential update.
+bool display_can_skip_verified() {
+  return wakeup_reason == ESP_SLEEP_WAKEUP_TIMER && esp_reset_reason() == ESP_RST_DEEPSLEEP &&
+         !stay_awake_for_touchbar && special_function == SF_NONE && profile_unchanged();
+}
+#endif
+
+// The e-paper survives deep sleep, the FastEPD buffers do not. Never use a buffer seeded by
+// a menu or touch indicator as the previous playlist image.
+static PartialRefresh::Action compare_visible_frame() {
+  using namespace PartialRefresh;
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+  if (!display_can_skip_verified() || !history.valid || !DisplayedImage::exists() ||
+      !image_hash::isPath(DisplayedImage::get()))
+    return Action::Clean;
+#else
+  if (!history.canRestore(DisplayedImage::exists(), wakeup_reason == ESP_SLEEP_WAKEUP_TIMER,
+                          stay_awake_for_touchbar || special_function != SF_NONE))
+    return Action::Full;
+#endif
+
+  uint8_t *old = nullptr;
+  const size_t len = filesystem_read_and_allocate(DisplayedImage::get(), &old);
+  bool restored = false;
+  if (old && len <= MAX_IMAGE_SIZE && nativeMono(old, len, bbep.width(), bbep.height()) &&
+      esp_rom_crc32_le(0, old, len) == history.checksum) {
+    bbep.setPreviousMode(BB_MODE_NONE);
+    restored =
+      png_to_epd(old, len, true) >= 0 && bbep.getPreviousMode() == BB_MODE_1BPP && bbep.getMode() == BB_MODE_1BPP;
   }
+  free(old);
+  if (!restored) {
+    bbep.setPreviousMode(BB_MODE_NONE);
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+    Log_info("FastEPD: previous PNG unavailable or invalid, cleaning panel");
+    return Action::Clean;
+#else
+    return Action::Full;
+#endif
+  }
+  const size_t bytes = size_t(bbep.width() / 8) * bbep.height();
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+  const Decision decision = compareVerified(bbep.previousBuffer(), bbep.currentBuffer(), bytes, history.partials);
+  Log_info("FastEPD: %u/%u pixels changed, %u prior partials", unsigned(decision.changed), unsigned(bytes * 8),
+           unsigned(history.partials));
+  return decision.action;
+#else
+  return compare(bbep.previousBuffer(), bbep.currentBuffer(), bytes, history.partials);
+#endif
+}
+#endif
+
+static bool refresh_fastepd(bool bSkipClear, bool partial, bool clean) {
+  if (bbep.getMode() == BB_MODE_4BPP) {
+    int rc = bbep.setCustomMatrix(u8_graytable, sizeof(u8_graytable));
+    if (rc != BBEP_SUCCESS) {
+      Log_error("FastEPD grayscale setup failed: %d", rc);
+      return false;
+    }
+  }
+  uint32_t power_on_start_ms = millis();
+  int rc = bbep.einkPower(1);
+  uint32_t power_on_ms = millis() - power_on_start_ms;
+  last_panel_power_on_ms = power_on_ms;
+  if (rc != BBEP_SUCCESS || power_on_ms > SLOW_POWER_ON_MS) {
+    Log_error("einkPower rc %d in %" PRIu32 " ms", rc, power_on_ms);
+  }
+  if (rc == BBEP_SUCCESS) {
+    if (partial) {
+      Log_info("FastEPD partial update");
+      rc = bbep.partialUpdate(false);
+    } else {
+      // Only the short-lived loading screen may omit the clearing passes.
+      const bool slow = clean || (iUpdateCount & 7) == 0 || iTempProfile > 0;
+      const int clearMode = bSkipClear ? CLEAR_NONE : (slow ? CLEAR_SLOW : CLEAR_FAST);
+      Log_info("fullUpdate clear mode = %d\n", clearMode);
+      rc = bbep.fullUpdate(clearMode, false);
+    }
+  }
+  if (rc != BBEP_SUCCESS) {
+    bbep.einkPower(0);
+    Log_error("FastEPD reported error %d; potentially a hardware fault", rc);
+  }
+  return rc == BBEP_SUCCESS;
 }
 #endif // BB_EPAPER
 
@@ -554,14 +624,34 @@ static bool refresh_fastepd(bool bSkipClear) {
  * @param image_buffer pointer to the uint8_t image buffer
  * @return Shown only after the driver accepts the complete frame
  */
-ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool bSkipClear) {
+ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bWait, bool bSkipClear,
+                                   bool playlistFrame) {
   int iRefreshMode;
   bool bAlloc;
 
   Log_info("display_show_image start");
   Log_info("maximum_compatibility = %d\n", apiDisplayResult.response.maximum_compatibility);
+#ifdef TRMNL_FASTEPD_PARTIAL
+  if (!bbep.currentBuffer() || !bbep.previousBuffer() || !bbep.tempBuffer()) return ImageDrawResult::NoMemory;
+#endif
   const auto decoded = draw_image(image_buffer, data_size, &iRefreshMode, &bAlloc);
   if (decoded != ImageDrawResult::Shown) return decoded;
+#ifdef TRMNL_FASTEPD_PARTIAL
+  using PartialRefresh::Action;
+  // Reject both sides of a panel profile change, and require a native, unrotated 1-bit frame.
+  const bool track = playlistFrame && bWait && !bSkipClear && profile_unchanged() &&
+                     !apiDisplayResult.response.maximum_compatibility && iTempProfile == TEMP_PROFILE_DEFAULT &&
+                     PartialRefresh::supportsGeometry(bbep.width(), bbep.height()) && bbep.getMode() == BB_MODE_1BPP &&
+                     PartialRefresh::nativeMono(image_buffer, data_size, bbep.width(), bbep.height());
+#ifdef TRMNL_VERIFIED_PARTIAL_REFRESH
+  const Action fallback = playlistFrame ? Action::Clean : Action::Full;
+#else
+  const Action fallback = Action::Full;
+#endif
+  const Action action = track ? compare_visible_frame() : fallback;
+  // FastEPD mutates the previous buffer before the panel confirms success.
+  history.valid = false;
+#endif
   // Once the driver starts driving pixels, the old image is no longer a safe match.
   DisplayedImage::cover();
   Log_info("Display refresh start");
@@ -574,7 +664,17 @@ ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bW
 #ifdef BOARD_TRMNL_X // the other FastEPD boards pin a FastEPD without setPowerTimeout
   display_set_power_good_timeout_ms(apiDisplayResult.received ? apiDisplayResult.response.power_good_timeout : 0);
 #endif
-  if (!refresh_fastepd(bSkipClear)) return ImageDrawResult::PanelFailed;
+#ifdef TRMNL_FASTEPD_PARTIAL
+  if (action != Action::Skip && !refresh_fastepd(bSkipClear, action == Action::Partial, action == Action::Clean))
+    return ImageDrawResult::PanelFailed;
+  if (track) history.commit(action, esp_rom_crc32_le(0, image_buffer, data_size));
+  if (action == Action::Skip) {
+    Log_info("Identical monochrome pixels, skipped panel update");
+    return ImageDrawResult::Shown;
+  }
+#else
+  if (!refresh_fastepd(bSkipClear, false, false)) return ImageDrawResult::PanelFailed;
+#endif
 #endif
   iUpdateCount++;
   Log_info("display_show_image end");

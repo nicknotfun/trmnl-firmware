@@ -4,6 +4,7 @@
 #include <inttypes.h>
 #ifdef PARALLEL_EPD
 #include <image_cache.h>
+#include <mbedtls/sha256.h>
 
 #include "displayed_image.h"
 #endif
@@ -90,8 +91,16 @@ size_t filesystem_read_and_allocate(const char *name, uint8_t **out_buffer, File
         file.close();
         return 0;
       }
-      *out_buffer = buffer;
       file.close();
+#ifdef PARALLEL_EPD
+      // Also covers FastEPD's previous frame, which is restored without an API response.
+      if (!filesystem_verify_image(name, buffer, size)) {
+        if (error) *error = FileReadError::InvalidData;
+        free(buffer);
+        return 0;
+      }
+#endif
+      *out_buffer = buffer;
       return size;
     } else {
       Log_error("File %s open error", name);
@@ -135,7 +144,7 @@ void filesystem_purge_old_file(const char *name) {
   uint32_t timestamp;
   time_t now;
   File rootDir;
-  char szTemp[36];
+  char szTemp[IMAGE_PATH_SIZE];
   bool bDel;
 
   time(&now); // get the current epoch time
@@ -340,7 +349,8 @@ void writeImageToFile(const char *name, uint8_t *in_buffer, size_t size) {
 void update_playlist_order(Preferences &preferences, const char *new_path, const char *prev_path) {
   String order = preferences.getString(PREFERENCES_PLAYLIST_ORDER_KEY, "");
   String newStr = String(new_path);
-  String prefix = newStr.substring(0, 14); // same-plugin identity (matches purge logic)
+  // Content addresses identify complete files. Only plugin names have versions sharing a prefix.
+  String prefix = image_hash::isPath(new_path) ? newStr : newStr.substring(0, 14);
   String prevStr = String(prev_path);
 
   if (order.isEmpty()) {
@@ -394,7 +404,18 @@ void update_playlist_order(Preferences &preferences, const char *new_path, const
   preferences.putString(PREFERENCES_PLAYLIST_ORDER_KEY, result2);
 }
 
-void filesystem_fix_filename(const char *src, char *dest) {
+#ifdef PARALLEL_EPD
+bool filesystem_verify_image(const char *path, const uint8_t *data, size_t size) {
+  if (image_hash::verify(path, data, size, mbedtls_sha256)) return true;
+  Log_error("PNG SHA-256 verification failed");
+  return false;
+}
+#endif
+
+void filesystem_fix_filename(const char *src, char (&dest)[IMAGE_PATH_SIZE]) {
+#ifdef PARALLEL_EPD
+  if (image_hash::makePath(src, dest)) return;
+#endif
   int iLen;
 
   // SPIFFS only allows 32 bytes for the name, so if it's too long, fix it
@@ -410,7 +431,7 @@ void filesystem_fix_filename(const char *src, char *dest) {
 } /* filesystem_fix_filename() */
 
 bool filesystem_fixed_file_exists(String &newName) {
-  char szTemp[36];
+  char szTemp[IMAGE_PATH_SIZE];
 
   filesystem_fix_filename(
     newName.c_str(),
@@ -425,38 +446,7 @@ bool filesystem_fixed_file_exists(String &newName) {
  * @return pointer to allocated buffer
  */
 uint8_t *display_read_file(const char *filename, int *file_size) {
-  File f = FS.open(filename, "r");
-  uint8_t *buffer;
-
-  if (!f) {
-    Serial.println("Failed to open file!");
-    *file_size = 0;
-    return nullptr;
-  }
-  *file_size = f.size();
-  if (*file_size == 0) {
-    Serial.println("File is empty!");
-    f.close();
-    return nullptr;
-  }
-  Serial.printf("File size to allocate: %d bytes\n", *file_size);
-#ifdef CONFIG_SPIRAM
-  Serial.println("Allocating file buffer in PSRAM");
-  buffer = (uint8_t *)ps_malloc(*file_size);
-#else
-  Serial.println("Allocating file buffer in regular RAM");
-  buffer = (uint8_t *)malloc(*file_size);
-#endif
-  if (!buffer) {
-    Serial.println("Memory allocation failed!");
-    *file_size = 0;
-    return nullptr;
-  }
-  if (f.read(buffer, *file_size) != (size_t)*file_size) {
-    free(buffer);
-    buffer = nullptr;
-    *file_size = 0;
-  }
-  f.close();
+  uint8_t *buffer = nullptr;
+  *file_size = filesystem_read_and_allocate(filename, &buffer);
   return buffer;
 } /* display_read_file() */

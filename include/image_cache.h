@@ -1,12 +1,13 @@
 #pragma once
 
+#include <image_hash.h>
 #include <stdint.h>
 #include <string.h>
 
 namespace image_cache {
-  // A content-addressed PNG has no decimal timestamp. After shortening, its
-  // name consists of '/' followed by 20 hex digits and '.png'.
+  // Prune both full SHA-256 keys and the old shortened hash names.
   inline bool isHashedPng(const char *path) {
+    if (image_hash::isPath(path)) return true;
     return strlen(path) == 25 && path[0] == '/' && strspn(path + 1, "0123456789abcdefABCDEF") == 20 &&
            !strcmp(path + 21, ".png");
   }
