@@ -27,6 +27,7 @@ MSG requestErrorScreen(https_request_err_e result, bool weakSignal) {
     return WIFI_INTERNAL_ERROR;
   case HTTPS_IMAGE_DOWNLOAD_FAILED:
     return IMAGE_DOWNLOAD_FAILED;
+  case HTTPS_CONNECTION_FAILED:
   case HTTPS_UNABLE_TO_CONNECT:
     return weakSignal ? WIFI_WEAK : API_UNABLE_TO_CONNECT;
   case HTTPS_WRONG_IMAGE_FORMAT:
