@@ -6,13 +6,14 @@
 #include <display.h>
 #include <globals.h>
 #include <http_result_handling.h>
-#include <message_screens.h>
 #include <outage_policy.h>
 #include <request_handling.h>
 #include <sleep_session.h>
 #include <status_screens.h>
 #include <touch_i2c_lock.h>
 #include <trmnl_log.h>
+
+#include "message_screens.h"
 
 void showImageTooBigIfNeeded(https_request_err_e request_result) {
   if (request_result == HTTPS_IMAGE_FILE_TOO_BIG) {
@@ -75,9 +76,6 @@ void updateFirmwareIfDue(void) {
   // OTA update checking
   if (firmwareUpdateService.isUpdateDue(apiDisplayResult.response.update_firmware,
                                         apiDisplayResult.response.firmware_url)) {
-#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
-    cancelTimerWakeBudget(); // a deliberate OTA may take longer than a normal refresh
-#endif
     // Complete a slow full refresh before opening or erasing the inactive slot.
     if (!display_show_msg(storedLogoOrDefault(0), FW_UPDATE)) {
       Log_error("Could not display firmware update notice; deferring OTA");

@@ -17,6 +17,9 @@
 #include <WifiCaptive.h>
 #include <globals.h>
 #include <modem.h>
+#ifdef TRMNL_LOCAL_SERVER
+#include <sleep_session.h>
+#endif
 #endif
 
 FirmwareUpdateService::FirmwareUpdateService(Persistence &persistence, Clock &clock,
@@ -218,6 +221,9 @@ bool FirmwareUpdateService::performFirmwareUpdate() {
 }
 
 FirmwareUpdateResult FirmwareUpdateService::performUpdate() {
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
+  cancelTimerWakeBudget(); // a deliberate OTA may take longer than a normal refresh
+#endif
   _failureMessage = NONE;
   FirmwareUpdateResult result;
 
