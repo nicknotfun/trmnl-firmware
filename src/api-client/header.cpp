@@ -101,11 +101,13 @@ ApiDisplayInputs createApiHeaders() {
   inputs.gaugeHealth = battery().readGaugeHealth();
   inputs.gaugeCapacityRemain = battery().readGaugeCapacityRemain();
   inputs.gaugeCapacityFull = battery().readGaugeCapacityFull();
+#if TRMNL_LOG_UPLOADS
   String touch_diagnostics = iqs323_task_read_diagnostics();
   if (touch_diagnostics.length() > 0) {
     if (inputs.diagnostics.length() > 0) inputs.diagnostics += ", ";
     inputs.diagnostics += touch_diagnostics;
   }
+#endif
 #endif // BOARD_TRMNL_X
 
   return inputs;
