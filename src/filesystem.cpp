@@ -337,17 +337,19 @@ uint32_t filesystem_extract_timestamp(const char *filename) {
   }
 }
 
-void writeImageToFile(const char *name, uint8_t *in_buffer, size_t size) {
+bool writeImageToFile(const char *name, uint8_t *in_buffer, size_t size, bool purge_old) {
   if (size > FS.totalBytes()) {
     Log_info("Not caching %s: %zu bytes, the filesystem holds %zu", name, size, FS.totalBytes());
-    return;
+    return false;
   }
+  if (purge_old) filesystem_purge_old_file(name);
   size_t res = filesystem_write_to_file(name, in_buffer, size);
   if (res != size) {
-    Log_error_submit("File writing ERROR. Result - %d", res);
-  } else {
-    Log_info("file %s writing success - %d bytes", name, res);
+    Log_error_submit("Image cache write failed: %s (%zu of %zu bytes)", name, res, size);
+    return false;
   }
+  Log_info("file %s writing success - %zu bytes", name, res);
+  return true;
 }
 
 void update_playlist_order(Preferences &preferences, const char *new_path, const char *prev_path) {

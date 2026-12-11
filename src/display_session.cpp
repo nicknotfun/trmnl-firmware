@@ -657,11 +657,8 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     Log.info("%s [%d]: Decoding %s\r\n", __FILE__, __LINE__, (isPNG) ? "png" : "jpeg");
     const auto draw = display_show_image(buffer, content_size, true, false, comparisonCandidate(imagePath));
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
-    Log.info("%s [%d]: Writing %s to SPIFFS\r\n", __FILE__, __LINE__, imagePath);
-    filesystem_purge_old_file(imagePath); // try to delete the old version or older than 24h
-    if (filesystem_write_to_file(imagePath, buffer, content_size) != content_size) {
+    if (!writeImageToFile(imagePath, buffer, content_size, true)) {
       // The panel changed but there is no durable copy. Keep the old NVS paths for recovery.
-      Log_error_submit("Image cache write failed: %s", imagePath);
       return result == HTTPS_PLUGIN_NOT_ATTACHED ? result : HTTPS_SUCCESS;
     }
     DisplayedImage::remember(imagePath); // current image becomes the previous image

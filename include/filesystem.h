@@ -65,9 +65,10 @@ size_t filesystem_write_to_file(const char *name, uint8_t *in_buffer, size_t siz
  * @param name filename
  * @param in_buffer pointer to input buffer
  * @param size size of the input buffer
- * @return none
+ * @param purge_old remove stale versions only if the image fits the filesystem
+ * @return true when the entire file was written
  */
-void writeImageToFile(const char *name, uint8_t *in_buffer, size_t size);
+bool writeImageToFile(const char *name, uint8_t *in_buffer, size_t size, bool purge_old = false);
 
 /**
  * @brief Update the X playlist order NVS string after a new image becomes current.
