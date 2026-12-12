@@ -239,8 +239,10 @@ void finishDisplayAndSleep(void) {
 }
 
 #ifdef BOARD_TRMNL_X
+bool scheduledRefreshDue() { return next_timer_wake_rtc_us != 0 && esp_rtc_get_time_us() >= next_timer_wake_rtc_us; }
+
 void goToSleepKeepingTimer(void) {
-  if (next_timer_wake_rtc_us != 0 && esp_rtc_get_time_us() >= next_timer_wake_rtc_us) {
+  if (scheduledRefreshDue()) {
     Log_info("Sleep timer already due - not sleeping");
     return;
   }

@@ -25,6 +25,19 @@ static touchbar_side_t pending_indicator_side = TOUCHBAR_LEFT;
 static bool has_pending_indicator = false;
 static bool staying_awake = false;
 
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+// Only the visible view survives deep sleep. Every ordinary request starts with the default view.
+RTC_DATA_ATTR static bool alternate_visible = false;
+static bool alternate_requested = false;
+
+bool touchbar_requests_alternate_view() { return alternate_requested; }
+
+void touchbar_finish_view_request(bool shown) {
+  if (shown) alternate_visible = alternate_requested;
+  alternate_requested = false;
+}
+#endif
+
 // Draws the touch arrow indicator now, then queues up an arrow redraw after the loading logo (if needed)
 static void show_touchbar_indicator(touchbar_side_t side) {
   display_draw_touchbar_indicator(side);
@@ -199,6 +212,13 @@ static void count_tap_and_recalibrate_if_too_many(void) {
 // fetching: the menu closed, with the current image back up.
 static bool dispatch_touchbar_intent(const touchbar_resolution_t &resolved) {
   if (resolved.intent != touchbar_intent_t::NONE) count_tap_and_recalibrate_if_too_many();
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  if (resolved.intent != touchbar_intent_t::NONE) {
+    alternate_requested = !alternate_visible;
+    stay_awake_for_touchbar = true;
+  }
+  return true;
+#else
   if (resolved.intent != touchbar_intent_t::NONE && !menu_tutorial_done(touchbar_menu_controls)) {
     Log_info("Touch bar used before its tutorial - showing it");
     menu_open_tutorial(touchbar_menu_controls);
@@ -239,6 +259,7 @@ static bool dispatch_touchbar_intent(const touchbar_resolution_t &resolved) {
     break;
   }
   return true;
+#endif
 }
 
 // The intent of the first touch started since the last call, as a tap
@@ -251,13 +272,18 @@ static touchbar_intent_t take_tap_intent(void) {
 }
 
 static bool refresh_is_due(uint32_t screen_shown_ms, uint32_t refresh_s) {
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  if (scheduledRefreshDue()) return true;
+#endif
   return refresh_s > 0 && (millis() - screen_shown_ms) / 1000 >= refresh_s;
 }
 
 // The next tap, or NONE once TOUCHBAR_STAY_AWAKE_MS pass without a touch or a refresh of refresh_s (0: none)
-// comes due. Touches from before the call don't count. For streaming mode.
+// comes due. In alternate view mode a tap during a panel update can still be pending.
 static touchbar_intent_t wait_for_tap(uint32_t screen_shown_ms, uint32_t refresh_s, uint32_t &last_touch_ms) {
+#ifndef TRMNL_TOUCH_ALTERNATE_VIEW
   iqs323_task_take_touch_starts();
+#endif
   touchbar_intent_t intent = touchbar_intent_t::NONE;
   while (intent == touchbar_intent_t::NONE && millis() - last_touch_ms < TOUCHBAR_STAY_AWAKE_MS &&
          !refresh_is_due(screen_shown_ms, refresh_s)) {
@@ -282,6 +308,11 @@ void process_iqs323_data(void) {
     return;
   }
   touchbar_resolution_t resolved = touchbar_resolve_intent();
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  // Consume the wake gesture once, then collect further touch starts while the request is in flight.
+  iqs323_task_take_touch_starts();
+  if (resolved.intent != touchbar_intent_t::NONE) iqs323_task_set_streaming_mode(true);
+#endif
 #ifdef TRMNL_LOCAL_SERVER
   // A bare RDY interrupt with no tap should not cover an existing frame or reschedule the next poll.
   if (resolved.intent == touchbar_intent_t::NONE && DisplayedImage::exists()) {
@@ -312,6 +343,15 @@ void touchbar_stay_awake(void (*show_screen)(void)) {
   uint32_t refresh_s = refreshInterval.seconds();
   while (true) {
     touchbar_intent_t intent = wait_for_tap(screen_shown_ms, refresh_s, last_touch_ms);
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+    if (intent == touchbar_intent_t::NONE) {
+      // A tap must not postpone the scheduled playlist update. It can become due during this session.
+      if (!refresh_is_due(screen_shown_ms, refresh_s)) goToSleepKeepingTimer();
+      stay_awake_for_touchbar = false;
+      show_screen();
+      break;
+    }
+#endif
     // Automatic refreshes do not count as touches, even if the server always returns a short rate.
     if (intent == touchbar_intent_t::NONE &&
         (millis() - last_touch_ms >= TOUCHBAR_STAY_AWAKE_MS || !refresh_is_due(screen_shown_ms, refresh_s)))

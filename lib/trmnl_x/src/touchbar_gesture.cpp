@@ -68,7 +68,12 @@ static touchbar_resolution_t resolve_intent_tap_mode(void)
   iqs323_task_read_wake_stub_snapshot(&wake_snap);
   for (uint8_t i = 0; i < 3; i++) {
     if (!snapshot_channel_touched(snap, i) && !snapshot_channel_touched(wake_snap, i)) continue;
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+    // All three zones request the same view. Neither an arrow nor a hold delay is needed.
+    const bool hold = false;
+#else
     bool hold = tap_mode_is_hold(i, 2000);
+#endif
     switch (i) {
       case 0: result = { touchbar_intent_t::BACK, hold }; break;
       case 2: result = { touchbar_intent_t::NEXT, hold }; break;

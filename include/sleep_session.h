@@ -27,6 +27,9 @@ void cancelTimerWakeBudget(void);
 /** Stop the touch worker before reusing the shared bus. Sleeps on a wedged worker. */
 void stopTouchbarTask(void);
 
+/** Whether the refresh deadline retained across a touch wake has passed. */
+bool scheduledRefreshDue();
+
 /** Sleeps until the last sleep's timer. Returns without sleeping if it is already due. */
 void goToSleepKeepingTimer(void);
 #endif

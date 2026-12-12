@@ -25,6 +25,12 @@ void process_iqs323_data(void);
 // After a touch, stays awake until 20 s pass without a touch
 void touchbar_stay_awake(void (*show_screen)(void));
 
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+// The requested view is stable across transport retries. Only a completed display changes the next tap.
+bool touchbar_requests_alternate_view();
+void touchbar_finish_view_request(bool shown);
+#endif
+
 // Whether a touch's arrow indicator is waiting to redraw
 bool touchbar_has_pending_indicator(void);
 

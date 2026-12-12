@@ -435,6 +435,14 @@ refresh build before testing on battery. Automatic rollback is disabled in
 the production X configuration. A merged image includes the filesystem, so
 treat it as a provisioning artifact and protect existing device data.
 
+### Alternate view on a touch
+
+The verified X profile enables `TRMNL_TOUCH_ALTERNATE_VIEW`. A tap on any zone
+asks the display endpoint for an alternate image with `TRMNL-View: alternate`.
+Another tap returns to the normal image. The next scheduled request also asks
+for the normal image. Return distinct filenames for distinct images using the
+usual display response. A server that ignores the header serves its usual image.
+
 ### Signed OTA for the verified X profile
 
 Set both environment variables when building the application. Use the same P-256

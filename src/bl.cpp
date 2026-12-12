@@ -24,6 +24,9 @@ void frameInit(void);
 // Fetches the screen from /api/display, shows it (or the error), then handles what the response asks for
 static void showScreen(bool should_show_error_now) {
   https_request_err_e request_result = downloadAndShow(battery_voltage);
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  touchbar_finish_view_request(request_result == HTTPS_SUCCESS || request_result == HTTPS_NO_ERR);
+#endif
 #ifdef TRMNL_LOCAL_SERVER
   // Covers terminal failures before a warning or retry sleep. A screen wipe has already refetched.
   wifiSessionFinishTransfer();
@@ -56,7 +59,11 @@ void bl_init(void) {
   WakeContext wake = readWakeContext();
   openPreferences();
   startBoardHardware(wake, init_time);
-  if (wake.reason != ESP_SLEEP_WAKEUP_TIMER) showWakeLogo();
+  bool show_wake_logo = wake.reason != ESP_SLEEP_WAKEUP_TIMER;
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  if (stay_awake_for_touchbar) show_wake_logo = false;
+#endif
+  if (show_wake_logo) showWakeLogo();
   logVersions();
 #ifdef BOARD_TRMNL_X
   // Warehouse and returns: power on or reset the X near this network (by default the OG QA's

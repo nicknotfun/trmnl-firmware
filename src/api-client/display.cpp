@@ -7,6 +7,9 @@
 #include <misc/sensor.h>
 #include <services/http_retry_request.h>
 #include <trmnl_log.h>
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+#include <touchbar_actions.h>
+#endif
 #ifdef TRMNL_OTA_RELEASE
 #include <mbedtls/pk.h>
 #include <mbedtls/sha256.h>
@@ -47,6 +50,9 @@ const char *szMakers[] = {"None", "ASAIR",   "Bosch",     "Bosch", "Bosch",    "
 
 HttpHeaderList buildDisplayRequestHeaders(ApiDisplayInputs &inputs) {
   HttpHeaderList headers = buildDisplayHeaders(inputs);
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  if (touchbar_requests_alternate_view()) headers.push_back({"TRMNL-View", "alternate"});
+#endif
 #ifdef TRMNL_OTA_RELEASE
   headers.push_back({"FW-OTA", TRMNL_OTA_ID});
 #endif
