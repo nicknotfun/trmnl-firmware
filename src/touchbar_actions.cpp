@@ -23,19 +23,25 @@
 // Touchbar indicator to redraw after a full-refresh (e.g. logo screen)
 static touchbar_side_t pending_indicator_side = TOUCHBAR_LEFT;
 static bool has_pending_indicator = false;
-static bool staying_awake = false;
 
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-// Only the visible view survives deep sleep. Every ordinary request starts with the default view.
-RTC_DATA_ATTR static bool alternate_visible = false;
-static bool alternate_requested = false;
+AlternateView alternateView;
 
-bool touchbar_requests_alternate_view() { return alternate_requested; }
-
-void touchbar_finish_view_request(bool shown) {
-  if (shown) alternate_visible = alternate_requested;
-  alternate_requested = false;
+void touchbar_finish_view_request() {
+  if (!alternateView.requested()) return;
+  // Keep the existing Wi-Fi session. Defer the ordinary poll and discard
+  // additional touches, including those received while drawing the panel.
+  while (const uint32_t ms = alternateView.remaining(millis()))
+    delay(ms);
+  stay_awake_for_touchbar = false;
+  if (alternateView.expire(millis())) {
+    // Restore even if the connection has dropped. The ordinary request can
+    // then skip a duplicate draw or replace the image with fresh content.
+    show_last_image();
+  }
 }
+#else
+static bool staying_awake = false;
 #endif
 
 // Draws the touch arrow indicator now, then queues up an arrow redraw after the loading logo (if needed)
@@ -214,7 +220,7 @@ static bool dispatch_touchbar_intent(const touchbar_resolution_t &resolved) {
   if (resolved.intent != touchbar_intent_t::NONE) count_tap_and_recalibrate_if_too_many();
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
   if (resolved.intent != touchbar_intent_t::NONE) {
-    alternate_requested = !alternate_visible;
+    alternateView.request();
     stay_awake_for_touchbar = true;
   }
   return true;
@@ -272,18 +278,13 @@ static touchbar_intent_t take_tap_intent(void) {
 }
 
 static bool refresh_is_due(uint32_t screen_shown_ms, uint32_t refresh_s) {
-#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-  if (scheduledRefreshDue()) return true;
-#endif
   return refresh_s > 0 && (millis() - screen_shown_ms) / 1000 >= refresh_s;
 }
 
 // The next tap, or NONE once TOUCHBAR_STAY_AWAKE_MS pass without a touch or a refresh of refresh_s (0: none)
-// comes due. In alternate view mode a tap during a panel update can still be pending.
+// comes due.
 static touchbar_intent_t wait_for_tap(uint32_t screen_shown_ms, uint32_t refresh_s, uint32_t &last_touch_ms) {
-#ifndef TRMNL_TOUCH_ALTERNATE_VIEW
   iqs323_task_take_touch_starts();
-#endif
   touchbar_intent_t intent = touchbar_intent_t::NONE;
   while (intent == touchbar_intent_t::NONE && millis() - last_touch_ms < TOUCHBAR_STAY_AWAKE_MS &&
          !refresh_is_due(screen_shown_ms, refresh_s)) {
@@ -308,11 +309,6 @@ void process_iqs323_data(void) {
     return;
   }
   touchbar_resolution_t resolved = touchbar_resolve_intent();
-#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-  // Consume the wake gesture once, then collect further touch starts while the request is in flight.
-  iqs323_task_take_touch_starts();
-  if (resolved.intent != touchbar_intent_t::NONE) iqs323_task_set_streaming_mode(true);
-#endif
 #ifdef TRMNL_LOCAL_SERVER
   // A bare RDY interrupt with no tap should not cover an existing frame or reschedule the next poll.
   if (resolved.intent == touchbar_intent_t::NONE && DisplayedImage::exists()) {
@@ -332,6 +328,7 @@ void process_iqs323_data(void) {
   }
 }
 
+#ifndef TRMNL_TOUCH_ALTERNATE_VIEW
 void touchbar_stay_awake(void (*show_screen)(void)) {
   if (!stay_awake_for_touchbar) return;
   Log_info("Staying awake %d s for more touch bar taps", TOUCHBAR_STAY_AWAKE_MS / 1000);
@@ -343,15 +340,6 @@ void touchbar_stay_awake(void (*show_screen)(void)) {
   uint32_t refresh_s = refreshInterval.seconds();
   while (true) {
     touchbar_intent_t intent = wait_for_tap(screen_shown_ms, refresh_s, last_touch_ms);
-#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-    if (intent == touchbar_intent_t::NONE) {
-      // A tap must not postpone the scheduled playlist update. It can become due during this session.
-      if (!refresh_is_due(screen_shown_ms, refresh_s)) goToSleepKeepingTimer();
-      stay_awake_for_touchbar = false;
-      show_screen();
-      break;
-    }
-#endif
     // Automatic refreshes do not count as touches, even if the server always returns a short rate.
     if (intent == touchbar_intent_t::NONE &&
         (millis() - last_touch_ms >= TOUCHBAR_STAY_AWAKE_MS || !refresh_is_due(screen_shown_ms, refresh_s)))
@@ -374,6 +362,7 @@ void touchbar_stay_awake(void (*show_screen)(void)) {
   staying_awake = false;
   iqs323_task_set_streaming_mode(false);
 }
+#endif
 
 bool touchbar_poll_ship_check(void) {
   if (touchbar_locked()) return false;

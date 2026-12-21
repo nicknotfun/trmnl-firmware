@@ -472,6 +472,16 @@ static bool comparisonCandidate(const char *path) {
 #endif
 }
 
+// Temporary images only cover the display. Preserve the cached regular image,
+// playlist order and current path so the device can put it back offline.
+static bool temporaryFrameDrawn() {
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  return alternateView.drawn(millis());
+#else
+  return false;
+#endif
+}
+
 https_request_err_e downloadAndShow(float batteryVoltage) {
   image_err_e png_res = PNG_DECODE_ERR;
   bmp_err_e bmp_res = BMP_NOT_BMP;
@@ -557,6 +567,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
       free(buffer);
       buffer = nullptr;
       if (draw != ImageDrawResult::Shown) return drawFailure(draw, "/current.bmp");
+      if (temporaryFrameDrawn()) return HTTPS_SUCCESS;
       DisplayedImage::remember(szTemp);
       return result;
     }
@@ -569,6 +580,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     free(buffer);
     buffer = nullptr;
     if (draw != ImageDrawResult::Shown) return drawFailure(draw, szTemp);
+    if (temporaryFrameDrawn()) return HTTPS_SUCCESS;
     DisplayedImage::remember(szTemp); // current image becomes the previous image
       // Rotate NVS path keys: last ← current ← szTemp
     String _curPath = preferences.getString(PREFERENCES_CURRENT_PATH_KEY, "");
@@ -657,6 +669,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     Log.info("%s [%d]: Decoding %s\r\n", __FILE__, __LINE__, (isPNG) ? "png" : "jpeg");
     const auto draw = display_show_image(buffer, content_size, true, false, comparisonCandidate(imagePath));
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
+    if (temporaryFrameDrawn()) return HTTPS_SUCCESS;
     if (!writeImageToFile(imagePath, buffer, content_size, true)) {
       // The panel changed but there is no durable copy. Keep the old NVS paths for recovery.
       return result == HTTPS_PLUGIN_NOT_ATTACHED ? result : HTTPS_SUCCESS;
@@ -709,6 +722,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     Log.info("Free heap at before display - %d", ESP.getMaxAllocHeap());
     const auto draw = display_show_image(buffer, content_size, true);
     if (draw != ImageDrawResult::Shown) return drawFailure(draw);
+    if (temporaryFrameDrawn()) return HTTPS_SUCCESS;
     // The panel borrows the download buffer. Restore the BMP rows and polarity before caching it.
     if (!filesystem_file_exists("/current.png") && bmpSwapPixelLayout(buffer, content_size))
       writeImageToFile("/current.bmp", buffer, content_size);

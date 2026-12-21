@@ -437,11 +437,16 @@ treat it as a provisioning artifact and protect existing device data.
 
 ### Alternate view on a touch
 
-The verified X profile enables `TRMNL_TOUCH_ALTERNATE_VIEW`. A tap on any zone
-asks the display endpoint for an alternate image with `TRMNL-View: alternate`.
-Another tap returns to the normal image. The next scheduled request also asks
-for the normal image. Return distinct filenames for distinct images using the
-usual display response. A server that ignores the header serves its usual image.
+The verified X profile enables `TRMNL_TOUCH_ALTERNATE_VIEW`. A tap on any of the
+three touch bar zones requests an alternate image with `TRMNL-View: alternate`.
+The display holds it for 30 seconds from the successful draw, ignores additional
+touches and defers any scheduled refresh. It then restores the regular image
+from cache and requests the latest regular screen. The next refresh interval
+starts after that request. If a finger is still down when the device sleeps,
+the next timer wake checks for release before rearming touch.
+
+Return distinct filenames for distinct images using the usual display response.
+A server that ignores the header serves its usual image.
 
 ### Signed OTA for the verified X profile
 

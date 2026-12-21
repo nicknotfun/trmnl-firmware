@@ -20,12 +20,15 @@ void frameInit(void);
 #include <panel_power_check.h>
 #include <touchbar_actions.h>
 #endif
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+#include "displayed_image.h"
+#endif
 
 // Fetches the screen from /api/display, shows it (or the error), then handles what the response asks for
 static void showScreen(bool should_show_error_now) {
   https_request_err_e request_result = downloadAndShow(battery_voltage);
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-  touchbar_finish_view_request(request_result == HTTPS_SUCCESS || request_result == HTTPS_NO_ERR);
+  touchbar_finish_view_request();
 #endif
 #ifdef TRMNL_LOCAL_SERVER
   // Covers terminal failures before a warning or retry sleep. A screen wipe has already refetched.
@@ -84,7 +87,11 @@ void bl_init(void) {
 
   // OTA checking, image checking and drawing
   showScreen(wake.showErrorsNow);
-#ifdef BOARD_TRMNL_X
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  // Coalesce any missed timer wake into one normal refresh. Quiet retries
+  // leave the restored image in place if the network has failed.
+  if (alternateView.returning()) showScreen(!DisplayedImage::exists());
+#elif defined(BOARD_TRMNL_X)
   touchbar_stay_awake([] { showScreen(true); });
 #endif
 

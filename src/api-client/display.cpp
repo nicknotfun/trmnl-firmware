@@ -51,7 +51,7 @@ const char *szMakers[] = {"None", "ASAIR",   "Bosch",     "Bosch", "Bosch",    "
 HttpHeaderList buildDisplayRequestHeaders(ApiDisplayInputs &inputs) {
   HttpHeaderList headers = buildDisplayHeaders(inputs);
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-  if (touchbar_requests_alternate_view()) headers.push_back({"TRMNL-View", "alternate"});
+  if (alternateView.requested()) headers.push_back({"TRMNL-View", "alternate"});
 #endif
 #ifdef TRMNL_OTA_RELEASE
   headers.push_back({"FW-OTA", TRMNL_OTA_ID});

@@ -2,9 +2,12 @@
 #define TOUCHBAR_ACTIONS_H
 
 #include <esp_sleep.h>
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+#include <alternate_view.h>
+#endif
 
-// What the TRMNL X touch bar does on a wake - the app-level side effects built on top of
-// touchbar_gesture.h: left and right taps ask /api/display for the previous or next screen (shown from
+// On the verified X, a tap in any zone requests one timed alternate view.
+// On other X profiles, left and right taps ask /api/display for the previous or next screen (shown from
 // the cache when it's there), a middle tap opens the menu (menu.h) with the touch bar's control scheme.
 // Closing the menu keeps the device awake until 20 s pass without a touch, for the next tap.
 // Until the user finishes the touch bar tutorial, any touch shows it instead. While locked (Settings)
@@ -22,13 +25,13 @@ void touchbar_start(esp_sleep_wakeup_cause_t wakeup_reason, bool gpio_wakeup);
 // locked the touch bar. While locked, returns only when a refresh is due.
 void process_iqs323_data(void);
 
-// After a touch, stays awake until 20 s pass without a touch
-void touchbar_stay_awake(void (*show_screen)(void));
-
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
-// The requested view is stable across transport retries. Only a completed display changes the next tap.
-bool touchbar_requests_alternate_view();
-void touchbar_finish_view_request(bool shown);
+extern AlternateView alternateView;
+// Wait out a successfully displayed temporary view and restore the cached regular screen.
+void touchbar_finish_view_request();
+#else
+// After a touch, stays awake until 20 s pass without a touch.
+void touchbar_stay_awake(void (*show_screen)(void));
 #endif
 
 // Whether a touch's arrow indicator is waiting to redraw

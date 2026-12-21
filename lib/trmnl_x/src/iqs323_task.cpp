@@ -436,8 +436,18 @@ bool iqs323_task_set_gesture_config(void)
 
     iqs323.setGestureConfig(true, STOP); // tap gestures, touch events only
 
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+    // Sleep preparation just read the current channels. A finger still on
+    // the bar must not immediately start a second timed view. The timer wake
+    // re-arms touch after the bar has been released.
+    const bool released = !iqs323.channel_touchState(IQS323_CH0) &&
+                          !iqs323.channel_touchState(IQS323_CH1) &&
+                          !iqs323.channel_touchState(IQS323_CH2);
+#else
+    const bool released = true;
+#endif
     xSemaphoreGive(iqs323_mutex);
-    return true;
+    return released;
 }
 
 /**

@@ -26,6 +26,9 @@
 #include <esp_system.h>
 #include <filesystem.h>
 #include <partial_refresh.h>
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+#include <touchbar_actions.h>
+#endif
 #endif
 #ifdef PARALLEL_EPD
 FASTEPD bbep;
@@ -563,8 +566,14 @@ static bool profile_unchanged() {
 // A successful full draw can be skipped on the next identical request, even for grayscale.
 // Only a verified monochrome draw can seed a differential update.
 bool display_can_skip_verified() {
-  return wakeup_reason == ESP_SLEEP_WAKEUP_TIMER && esp_reset_reason() == ESP_RST_DEEPSLEEP &&
-         !stay_awake_for_touchbar && special_function == SF_NONE && profile_unchanged();
+  bool eligible = wakeup_reason == ESP_SLEEP_WAKEUP_TIMER;
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+  // An expired overlay just restored the normal frame from verified flash.
+  // DisplayedImage remains covered if that restore failed.
+  eligible |= alternateView.returning();
+#endif
+  return eligible && esp_reset_reason() == ESP_RST_DEEPSLEEP && !stay_awake_for_touchbar &&
+         special_function == SF_NONE && profile_unchanged();
 }
 #endif
 
