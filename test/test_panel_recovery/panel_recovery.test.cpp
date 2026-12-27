@@ -2,6 +2,7 @@
 #include <panel_recovery.h>
 #include <unity.h>
 #include <vector>
+#include <x_panel_retry.h>
 
 using PartialRefresh::Action;
 using Power = PanelRecovery::Power;
@@ -190,6 +191,78 @@ void test_late_wifi_join_reserves_two_driver_waits_and_safe_shutdown() {
   TEST_ASSERT_TRUE(panel.transfers.empty());
 }
 
+struct FakeBus {
+  int direction = 0xc4;
+  int outputs = 4;
+  bool ignored = false;
+  unsigned writes = 0;
+  unsigned faultsRead = 0;
+  int powerGood = 0xa2;
+  void releaseInputs() {
+    ++writes;
+    if (!ignored) direction |= 0xc0;
+  }
+  int read(uint8_t addr, uint8_t reg) {
+    if (addr == 0x20) return reg == 7 ? direction : reg == 3 ? outputs : 0x3f;
+    if (addr != 0x68) return -1;
+    if (reg == 0x0f) return powerGood;
+    ++faultsRead;
+    return reg == 7 ? 0 : 8;
+  }
+};
+
+void test_expander_preserves_battery_pin_and_repairs_missing_inputs_only() {
+  for (int battery : {0, 4}) {
+    for (int inputs : {0, 0x40, 0x80, 0xc0}) {
+      FakeBus bus;
+      bus.direction = inputs | battery;
+      XPanelRetry check;
+      TEST_ASSERT_TRUE(check.prepare(bus));
+      TEST_ASSERT_EQUAL_INT(0xc0 | battery, bus.direction);
+      TEST_ASSERT_EQUAL_UINT32(inputs == 0xc0 ? 0 : 1, bus.writes);
+      TEST_ASSERT_EQUAL(inputs != 0xc0, check.repaired);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.faultsRead);
+    }
+  }
+}
+
+void test_no_retry_with_an_unreadable_expander_or_unsafe_controls() {
+  for (int bad : {-1, 1, 2, 8, 16, 32}) {
+    FakeBus bus;
+    XPanelRetry check;
+    bus.direction = bad;
+    TEST_ASSERT_FALSE(check.prepare(bus));
+    bus.direction = 0;
+    bus.outputs = bad;
+    TEST_ASSERT_FALSE(check.prepare(bus));
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  }
+  FakeBus bus;
+  bus.direction = 0;
+  bus.ignored = true;
+  XPanelRetry check;
+  TEST_ASSERT_FALSE(check.prepare(bus));
+  TEST_ASSERT_FALSE(check.repaired);
+}
+
+void test_timeout_snapshot_distinguishes_rail_fault_and_missing_pmic() {
+  FakeBus bus;
+  XPanelRetry pin, reg;
+  pin.snapshot(bus, false);
+  TEST_ASSERT_EQUAL_STRING("pin", pin.stage);
+  TEST_ASSERT_EQUAL_INT(0x3f, pin.pins);
+  TEST_ASSERT_EQUAL_INT(0xa2, pin.good);
+  TEST_ASSERT_EQUAL_INT(0, pin.int1);
+  TEST_ASSERT_EQUAL_INT(8, pin.int2);
+  bus.powerGood = -1;
+  reg.snapshot(bus, true);
+  TEST_ASSERT_EQUAL_STRING("register", reg.stage);
+  TEST_ASSERT_EQUAL_INT(-1, reg.good);
+  TEST_ASSERT_EQUAL_INT(-1, reg.int1);
+  TEST_ASSERT_EQUAL_UINT32(2, bus.faultsRead);
+  TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -204,5 +277,8 @@ int main(int, char **) {
   RUN_TEST(test_server_may_shorten_but_never_extend_the_factory_timeout);
   RUN_TEST(test_two_slow_power_good_phases_cannot_start_another_long_wait);
   RUN_TEST(test_late_wifi_join_reserves_two_driver_waits_and_safe_shutdown);
+  RUN_TEST(test_expander_preserves_battery_pin_and_repairs_missing_inputs_only);
+  RUN_TEST(test_no_retry_with_an_unreadable_expander_or_unsafe_controls);
+  RUN_TEST(test_timeout_snapshot_distinguishes_rail_fault_and_missing_pmic);
   return UNITY_END();
 }

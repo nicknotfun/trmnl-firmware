@@ -465,6 +465,19 @@ On an attached USB data connection, look for a line such as
 device identifier or image data. It leaves verbose logging and uploads off.
 The USB port normally disappears during deep sleep.
 
+During the retry, the panel has exclusive use of the shared touch controller
+bus. With the panel controls low, the firmware can restore the two status
+pins to inputs and verify the result. A second USB line reports the retry
+stage and decimal register readings. A value of `-1` means unavailable.
+For a timeout, `pin` means the power-good input stayed low and `register`
+means the supply status check timed out. Capture `pg`, `int1` and `int2`
+for support. No diagnostic reading authorizes a refresh.
+
+The verified profile builds a local copy of the pinned FastEPD driver with
+two timeout callbacks. They sample the controller before it shuts down and
+loses its fault status. Review `scripts/extra/panel_timeout.py` when changing
+the FastEPD revision. The installed library is left untouched.
+
 An ESP32-S3 held in ROM download mode cannot run the application or receive
 an update. Return the dock to its normal position. On Linux with esptool 5.x,
 close serial monitors and check the port against the display's full MAC.

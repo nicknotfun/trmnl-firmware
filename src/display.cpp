@@ -26,7 +26,9 @@
 #include <esp_system.h>
 #include <filesystem.h>
 #ifdef TRMNL_X_PANEL_RECOVERY
+#include <iqs323_task.h>
 #include <panel_recovery.h>
+#include <x_panel_retry.h>
 #endif
 #include <partial_refresh.h>
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
@@ -650,15 +652,65 @@ static int update_powered_panel(bool skipClear, bool partial, bool clean, bool k
 }
 
 #ifdef TRMNL_X_PANEL_RECOVERY
+struct XPanelBus {
+  int read(uint8_t address, uint8_t reg) const {
+    Wire.beginTransmission(address);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(address, size_t{1}) != 1) return -1;
+    return Wire.read();
+  }
+
+  void releaseInputs() const {
+    bbep.ioPinMode(14, INPUT);
+    bbep.ioPinMode(15, INPUT);
+  }
+};
+
+static XPanelRetry *observedRetry = nullptr;
+
+// Called inside the pinned FastEPD driver's failure branch, before
+// WAKEUP drops and the TPS65185 forgets its fault status.
+void trmnlPanelTimeout(bool registerWait) {
+  if (!observedRetry) return;
+  XPanelBus bus;
+  const auto previous = Wire.getTimeOut();
+  Wire.setTimeOut(5);
+  observedRetry->snapshot(bus, registerWait);
+  Wire.setTimeOut(previous);
+}
+
 struct XPanel {
   bool skipClear;
   bool keepOn;
+  bool retry = false;
+  XPanelRetry check{};
 
   uint32_t now() const { return millis(); }
-  void wait(uint32_t ms) const { delay(ms); }
+  void wait(uint32_t ms) {
+    delay(ms);
+    retry = true;
+  }
   bool powerOff() const { return bbep.einkPower(0) == BBEP_SUCCESS; }
 
-  PanelRecovery::Power powerOn(uint32_t timeoutMs) const {
+  PanelRecovery::Power powerOn(uint32_t timeoutMs) {
+    if (!retry) return startPower(timeoutMs);
+    // Only the retry pauses touch processing. Keep the lock across both
+    // FastEPD power-good checks, including the driver's shutdown on failure.
+    if (!iqs323_task_try_exclusive(250)) return PanelRecovery::Power::Error;
+    XPanelBus bus;
+    auto result = PanelRecovery::Power::Error;
+    if (check.prepare(bus)) {
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+      if (HWCDC::isPlugged()) observedRetry = &check;
+#endif
+      result = startPower(timeoutMs);
+      observedRetry = nullptr;
+    }
+    iqs323_task_release_exclusive();
+    return result;
+  }
+
+  PanelRecovery::Power startPower(uint32_t timeoutMs) const {
     timeoutMs = PanelRecovery::allowedWait(timeoutMs, millis(), wakeup_reason == ESP_SLEEP_WAKEUP_TIMER);
     if (!timeoutMs) return PanelRecovery::Power::Budget;
     bbep.setPowerTimeout(timeoutMs);
@@ -718,6 +770,11 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
       break;
     }
     Serial.printf("TRMNL panel=%s startup_ms=%" PRIu32 "\r\n", result, panel_last_attempt_ms());
+    if (panel.retry) {
+      const auto &d = panel.check;
+      Serial.printf("TRMNL retry=%s dir=%d latch=%d repaired=%d pins=%d pg=%d int1=%d int2=%d\r\n", d.stage,
+                    d.direction, d.outputs, d.repaired, d.pins, d.good, d.int1, d.int2);
+    }
   }
 #endif
   return shown;

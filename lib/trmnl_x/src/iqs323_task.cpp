@@ -5,6 +5,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <atomic>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
@@ -39,6 +40,7 @@
 static TaskHandle_t iqs323_task_handle = NULL;
 static EventGroupHandle_t iqs323_event_group = NULL;
 static SemaphoreHandle_t iqs323_mutex = NULL;
+static std::atomic<TaskHandle_t> exclusive_owner{nullptr};
 static iqs323_task_config_t task_config;
 static volatile iqs323_task_state_t current_state = IQS323_TASK_STATE_IDLE;
 static volatile uint32_t error_count = 0;
@@ -232,6 +234,7 @@ uint32_t iqs323_task_get_error_count(void)
  */
 bool iqs323_task_deinit(void)
 {
+    if (exclusive_owner != NULL) return false;
     if (iqs323_task_handle == NULL) {
         return true;  // Already cleaned up
     }
@@ -300,7 +303,27 @@ void iqs323_task_i2c_unlock(void)
  */
 bool iqs323_task_i2c_is_locked(void)
 {
-    return i2c_locked;
+    return i2c_locked || exclusive_owner != NULL;
+}
+
+// The main task also creates and deletes iqs323_mutex. Unlike the advisory
+// flag, taking the worker's mutex waits for a transfer already in progress.
+bool iqs323_task_try_exclusive(uint32_t timeout_ms)
+{
+    if (iqs323_mutex == NULL) return true;
+    TaskHandle_t caller = xTaskGetCurrentTaskHandle();
+    if (exclusive_owner != NULL || caller == iqs323_task_handle) return false;
+    if (timeout_ms > 1000) timeout_ms = 1000;
+    if (xSemaphoreTake(iqs323_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return false;
+    exclusive_owner = caller;
+    return true;
+}
+
+void iqs323_task_release_exclusive(void)
+{
+    if (exclusive_owner == NULL || exclusive_owner != xTaskGetCurrentTaskHandle()) return;
+    exclusive_owner = NULL;
+    xSemaphoreGive(iqs323_mutex);
 }
 
 /**
@@ -339,7 +362,7 @@ static uint16_t little_endian_word(const uint8_t *bytes) { return bytes[0] | (by
 
 String iqs323_task_read_diagnostics(void)
 {
-    if (current_state != IQS323_TASK_STATE_RUNNING || i2c_locked || iqs323_mutex == NULL ||
+    if (current_state != IQS323_TASK_STATE_RUNNING || iqs323_task_i2c_is_locked() || iqs323_mutex == NULL ||
         xSemaphoreTake(iqs323_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         return "";
     }
@@ -550,7 +573,7 @@ static void iqs323_task_main(void *pvParameters)
 
         // Process IQS323 if running and I2C not locked by external code
         // The library's run() only does I2C when RDY flag is set (from library's ISR)
-        if (current_state == IQS323_TASK_STATE_RUNNING && !i2c_locked) {
+        if (current_state == IQS323_TASK_STATE_RUNNING && !iqs323_task_i2c_is_locked()) {
             if (xSemaphoreTake(iqs323_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
                 // Run IQS323 state machine - only does I2C if iqs323_deviceRDY is true
                 iqs323.run();

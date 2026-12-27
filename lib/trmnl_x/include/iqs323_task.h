@@ -162,6 +162,16 @@ void iqs323_task_i2c_unlock(void);
 bool iqs323_task_i2c_is_locked(void);
 
 /**
+ * @brief Wait for an in-flight touch transfer and exclude the worker during panel recovery.
+ *
+ * Main task only, serialized with init/deinit. Zero polls once, waits are capped at
+ * one second. Pair each success with release, even when no controller is active.
+ * Does not change the advisory i2c_lock flag.
+ */
+bool iqs323_task_try_exclusive(uint32_t timeout_ms);
+void iqs323_task_release_exclusive(void);
+
+/**
  * @brief Callback function type for new data notifications
  *
  * Called from IQS323 task context when new data is available after health checks pass.
