@@ -444,7 +444,7 @@ static void use_message_font(void) {
 }
 
 // Refreshes the panel with the finished status message
-static bool present_status_message(void) {
+static bool present_status_message([[maybe_unused]] MSG message) {
 #ifdef BB_EPAPER
   if (!display_update_epaper(REFRESH_FULL, true, true, PLANE_0)) {
     Log_error("display_show_msg: e-paper update failed");
@@ -454,7 +454,13 @@ static bool present_status_message(void) {
   bbep.freeBuffer();
 #else
   Serial.println("FastEPD full update");
-  if (bbep.fullUpdate(CLEAR_SLOW, true) != BBEP_SUCCESS) return false;
+#ifdef TRMNL_X_PANEL_RECOVERY
+  // E-ink retains the update notice throughout the download without panel power.
+  const bool keepOn = message != FW_UPDATE;
+#else
+  const bool keepOn = true;
+#endif
+  if (display_full_update(keepOn) != BBEP_SUCCESS) return false;
 #endif
   Log_info("display_show_msg end");
   return true;
@@ -563,7 +569,7 @@ bool display_show_msg(uint8_t *image_buffer, MSG message_type, const char *messa
   default:
     break;
   }
-  return present_status_message();
+  return present_status_message(message_type);
 }
 
 void display_show_msg_qa(const float *voltage, const float *temperature, bool qa_result) {
@@ -609,7 +615,7 @@ void display_show_msg_qa(const float *voltage, const float *temperature, bool qa
   }
   bbep.freeBuffer();
 #else
-  bbep.fullUpdate();
+  display_full_update();
 #endif
   Log_info("display_show_msg end");
   /*
@@ -632,7 +638,7 @@ static bool clear_for_wifi_connect_setup(void) {
     return false;
   }
 #else
-  bbep.fullUpdate();
+  if (display_full_update() != BBEP_SUCCESS && panel_failed_this_wake()) return false;
 #endif
   display_sleep(1000);
   return true;
@@ -717,7 +723,7 @@ static void present_setup_message(void) {
   }
   bbep.freeBuffer();
 #else
-  bbep.fullUpdate();
+  display_full_update();
 #endif
   Log_info("display_show_msg2 end");
 }

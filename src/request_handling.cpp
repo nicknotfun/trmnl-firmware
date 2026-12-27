@@ -14,6 +14,9 @@
 #include <trmnl_log.h>
 
 #include "message_screens.h"
+#ifdef TRMNL_X_PANEL_RECOVERY
+#include "displayed_image.h"
+#endif
 
 void showImageTooBigIfNeeded(https_request_err_e request_result) {
   if (request_result == HTTPS_IMAGE_FILE_TOO_BIG) {
@@ -25,6 +28,21 @@ void showImageTooBigIfNeeded(https_request_err_e request_result) {
 
 void applyRetryPolicy(https_request_err_e request_result, bool should_show_error_now) {
   const int stored = preferences.getInt(PREFERENCES_CONNECT_API_RETRY_COUNT, 1);
+#ifdef TRMNL_X_PANEL_RECOVERY
+  // A valid frame reached the display driver. Keep panel retries in RTC memory
+  // and leave the saved healthy refresh rate alone. Never draw an API warning
+  // on a panel which already failed this wake.
+  static RTC_DATA_ATTR uint8_t panelAttempt = 1;
+  if (request_result == HTTPS_DISPLAY_FAILED) {
+    DisplayedImage::cover();
+    if (stored != 1) preferences.putInt(PREFERENCES_CONNECT_API_RETRY_COUNT, 1);
+    refreshInterval.applyLocalRetry(panelAttempt);
+    panelAttempt = outage::advance(panelAttempt);
+    finishDisplayAndSleep();
+    return;
+  }
+  if (request_result == HTTPS_SUCCESS || request_result == HTTPS_NO_ERR) panelAttempt = 1;
+#endif
   const uint8_t retries = outage::localDisplay ? outage::attempt(stored) : static_cast<uint8_t>(stored);
   RequestFailureAction failure_action =
     requestFailureAction(request_result, should_show_error_now, retries, outage::localDisplay);
@@ -72,14 +90,14 @@ void resetIfRequested(https_request_err_e request_result) {
   }
 }
 
-void updateFirmwareIfDue(void) {
+bool updateFirmwareIfDue(void) {
   // OTA update checking
   if (firmwareUpdateService.isUpdateDue(apiDisplayResult.response.update_firmware,
                                         apiDisplayResult.response.firmware_url)) {
     // Complete a slow full refresh before opening or erasing the inactive slot.
     if (!display_show_msg(storedLogoOrDefault(0), FW_UPDATE)) {
       Log_error("Could not display firmware update notice; deferring OTA");
-      return;
+      return true;
     }
     FirmwareUpdateResult firmwareUpdateResult = firmwareUpdateService.performUpdate();
     if (firmwareUpdateResult.updated) {
@@ -90,7 +108,9 @@ void updateFirmwareIfDue(void) {
       showMessageWithLogo(firmwareUpdateResult.failureMessage);
       refreshInterval.applyFailedUpdate();
     }
+    return true;
   }
+  return false;
 }
 
 void showRequestResult(https_request_err_e request_result) {

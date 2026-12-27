@@ -19,7 +19,9 @@
 #include <png.h>
 #include <power.h>
 #include <refresh_interval.h>
+#include <request_handling.h>
 #include <services/http_retry_request.h>
+#include <sleep_session.h>
 #include <special_function.h>
 #include <status_screens.h>
 #include <trmnl_log.h>
@@ -493,6 +495,24 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
   apiDisplayResult = fetchApiDisplay(apiDisplayInputs);
   if (apiDisplayResult.error != HTTPS_NO_ERR) return apiDisplayResult.error;
   last_panel_power_on_ms = 0; // the server has it; a wake that does not draw must not send it again
+#ifdef TRMNL_X_PANEL_RECOVERY
+  if (panel_failed_this_wake()) return HTTPS_DISPLAY_FAILED;
+#ifdef TRMNL_OTA_RELEASE
+  display_set_power_good_timeout_ms(apiDisplayResult.response.power_good_timeout);
+  // fetchApiDisplay has authenticated and restricted the offer. Spend the
+  // first power-up on the required full update notice, before any image can
+  // fail or exhaust the wake budget. A deferred offer still draws normally.
+  if (apiDisplayResult.response.update_firmware &&
+#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+      !alternateView.requested() &&
+#endif
+      updateFirmwareIfDue()) {
+    if (panel_failed_this_wake()) return HTTPS_DISPLAY_FAILED;
+    // A failed transfer has already scheduled a retry and released the wake budget.
+    finishDisplayAndSleep();
+  }
+#endif
+#endif
 
 #ifdef BOARD_TRMNL_X
   // A local server may ignore a menu/rewind request and return its ordinary frame.
@@ -517,6 +537,7 @@ https_request_err_e downloadAndShow(float batteryVoltage) {
     wiped_this_wake = true;
     Log_info("Detected screen wiper filename: %s, clearing display...", apiDisplayResult.response.filename.c_str());
     display_wipe();
+    if (panel_failed_this_wake()) return HTTPS_DISPLAY_FAILED;
     // Wiping leaves the screen blank; fetch and show the next playlist item
     // right away instead of waiting for the next scheduled refresh.
     Log_info("Screen wipe complete, fetching next playlist item");

@@ -17,7 +17,7 @@ void finishDisplayAndSleep(void);
 
 #ifdef BOARD_TRMNL_X
 #ifdef TRMNL_LOCAL_SERVER
-/** Start after factory setup, only on a scheduled wake. Cancel before portal, OTA or final sleep. */
+/** Guard scheduled wakes and verified X manual wakes. Cancel before portal, OTA or final sleep. */
 void startTimerWakeBudget(void);
 void cancelTimerWakeBudget(void);
 /** Recover from a failed Preferences open without trying to access storage again. */

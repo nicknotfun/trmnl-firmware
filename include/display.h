@@ -15,6 +15,22 @@
 #define TRMNL_FASTEPD_PARTIAL
 #endif
 
+#if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER) && defined(TRMNL_FASTEPD_PARTIAL) &&                         \
+  defined(TRMNL_VERIFIED_PARTIAL_REFRESH)
+#define TRMNL_X_PANEL_RECOVERY
+bool panel_failed_this_wake();
+// Time spent powering the panel on its last draw, including discharge and retry.
+uint32_t panel_last_attempt_ms();
+#else
+inline bool panel_failed_this_wake() { return false; }
+inline uint32_t panel_last_attempt_ms() { return 0; }
+#endif
+
+#ifdef PARALLEL_EPD
+// Refresh a full status or clearing frame, subject to the same power budget as images.
+int display_full_update(bool keepOn = false);
+#endif
+
 enum MSG {
   NONE,
   FRIENDLY_ID,

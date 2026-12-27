@@ -19,8 +19,8 @@ void showFriendlyIdIfUnregistered(https_request_err_e result);
 // Clears the credentials and restarts when the server asked for a reset
 void resetIfRequested(https_request_err_e result);
 
-// Downloads and installs new firmware when the server offered an update that is due; restarts on success
-void updateFirmwareIfDue(void);
+// Restarts on success. Returns true if a due update was attempted but failed.
+bool updateFirmwareIfDue(void);
 
 // Polls fast while no plugin is attached, and shows the error screen for a failed request
 void showRequestResult(https_request_err_e result);

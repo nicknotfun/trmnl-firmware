@@ -25,6 +25,12 @@
 #ifdef BOARD_TRMNL_X
 #include <iqs323_task.h>
 #include <touchbar_gesture.h>
+#ifdef TRMNL_X_PANEL_RECOVERY
+#include <panel_recovery.h>
+#endif
+#if defined(TRMNL_X_PANEL_RECOVERY) && defined(TRMNL_TOUCH_ALTERNATE_VIEW)
+#include <touchbar_actions.h>
+#endif
 #ifdef TRMNL_LOCAL_SERVER
 #include <timer_wake_budget.h>
 #endif
@@ -66,13 +72,22 @@ static TimerWakeBudget wakeBudget;
 static void watchTimerWake(void *) {
   // Allow a slow join, image transfer and a 60 s panel power timeout. A separate
   // task still runs if the main task is waiting on I/O or the timer service.
+#ifdef TRMNL_X_PANEL_RECOVERY
+  vTaskDelay(pdMS_TO_TICKS(PanelRecovery::wakeLimitMs(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER)));
+#else
   vTaskDelay(pdMS_TO_TICKS(150000));
+#endif
   if (wakeBudget.expire()) timerOnlyRecovery();
   vTaskDelete(nullptr);
 }
 
 void startTimerWakeBudget() {
+#ifdef TRMNL_X_PANEL_RECOVERY
+  // A reset or a 30 s touch overlay can also wedge at panel startup.
+  if (!wakeBudget.start(true)) return;
+#else
   if (!wakeBudget.start(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER)) return;
+#endif
   if (xTaskCreate(watchTimerWake, "wake_budget", 4096, nullptr, 5, nullptr) != pdPASS) timerOnlyRecovery();
 }
 
@@ -102,6 +117,11 @@ void stopTouchbarTask(void) {
 
 // The refresh interval, or (keep_timer) the time left on the last sleep's timer
 static uint64_t timerSleepUs([[maybe_unused]] bool keep_timer) {
+#if defined(TRMNL_X_PANEL_RECOVERY) && defined(TRMNL_TOUCH_ALTERNATE_VIEW)
+  // A slow overlay can exhaust the power budget before its restore. The
+  // next ordinary wake gets a fresh budget and cannot repeat this shortcut.
+  if (alternateView.returning() && panel_failed_this_wake()) return 5ULL * SLEEP_uS_TO_S_FACTOR;
+#endif
 #ifdef TRMNL_LOCAL_SERVER
   const uint32_t seconds = refreshInterval.localSleepSeconds(ESP.getEfuseMac());
 #else

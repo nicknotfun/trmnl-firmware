@@ -1,0 +1,208 @@
+#include <initializer_list>
+#include <panel_recovery.h>
+#include <unity.h>
+#include <vector>
+
+using PartialRefresh::Action;
+using Power = PanelRecovery::Power;
+
+struct Attempt {
+  Power result;
+  uint32_t ms;
+};
+
+struct FakePanel {
+  explicit FakePanel(std::initializer_list<Attempt> steps) : attempts(steps) {}
+  std::vector<Attempt> attempts;
+  std::vector<uint32_t> limits;
+  std::vector<Action> transfers;
+  uint32_t clock = 0;
+  unsigned shutdowns = 0;
+  unsigned discharges = 0;
+  bool offOk = true;
+  bool transferOk = true;
+
+  uint32_t now() const { return clock; }
+  Power powerOn(uint32_t timeout) {
+    const auto i = limits.size();
+    limits.push_back(timeout);
+    if (i >= attempts.size()) return Power::Error;
+    clock += attempts[i].ms;
+    return attempts[i].result;
+  }
+  bool powerOff() {
+    ++shutdowns;
+    return offOk;
+  }
+  void wait(uint32_t ms) {
+    TEST_ASSERT_EQUAL_UINT32(1, shutdowns);
+    TEST_ASSERT_EQUAL_UINT32(2000, ms);
+    ++discharges;
+    clock += ms;
+  }
+  bool update(Action action) {
+    transfers.push_back(action);
+    return transferOk;
+  }
+};
+
+void test_skip_touches_no_hardware_and_a_healthy_partial_stays_partial() {
+  FakePanel panel{{Power::Ready, 33}};
+  PanelRecovery wake;
+  auto action = Action::Skip;
+  TEST_ASSERT_TRUE(wake.present(panel, action));
+  TEST_ASSERT_TRUE(panel.limits.empty());
+  TEST_ASSERT_TRUE(panel.transfers.empty());
+  TEST_ASSERT_EQUAL_UINT32(0, wake.lastAttemptMs());
+
+  action = Action::Partial;
+  TEST_ASSERT_TRUE(wake.present(panel, action));
+  TEST_ASSERT_FALSE(wake.failed());
+  TEST_ASSERT_EQUAL_UINT32(33, wake.lastAttemptMs());
+  TEST_ASSERT_EQUAL_UINT32(1, panel.limits.size());
+  TEST_ASSERT_EQUAL_UINT32(2000, panel.limits[0]);
+  TEST_ASSERT_EQUAL_UINT32(0, panel.shutdowns);
+  TEST_ASSERT_EQUAL_UINT32(1, panel.transfers.size());
+  TEST_ASSERT_TRUE(panel.transfers[0] == Action::Partial);
+}
+
+void test_slow_panel_recovers_with_one_clean_full_refresh_even_across_clock_wrap() {
+  FakePanel panel{{Power::Timeout, 2000}, {Power::Ready, 54000}};
+  panel.clock = UINT32_MAX - 1000;
+  PanelRecovery wake;
+  auto action = Action::Partial;
+  TEST_ASSERT_TRUE(wake.present(panel, action));
+  TEST_ASSERT_FALSE(wake.failed());
+  TEST_ASSERT_EQUAL_UINT32(1, panel.discharges);
+  TEST_ASSERT_EQUAL_UINT32(2, panel.limits.size());
+  TEST_ASSERT_EQUAL_UINT32(60000, panel.limits[1]);
+  TEST_ASSERT_EQUAL_UINT32(58000, wake.lastAttemptMs());
+  TEST_ASSERT_EQUAL_UINT32(1, panel.transfers.size());
+  TEST_ASSERT_TRUE(panel.transfers[0] == Action::Clean);
+  PartialRefresh::History history{1, 1, true};
+  history.commit(action, 2);
+  TEST_ASSERT_EQUAL_UINT8(0, history.partials);
+}
+
+void test_two_timeouts_block_images_cached_skips_and_status_until_next_wake() {
+  FakePanel panel{{Power::Timeout, 2000}, {Power::Timeout, 60000}, {Power::Ready, 33}};
+  PanelRecovery wake;
+  auto logo = Action::Full;
+  TEST_ASSERT_FALSE(wake.present(panel, logo));
+  TEST_ASSERT_TRUE(wake.failed());
+  TEST_ASSERT_TRUE(wake.failure() == PanelRecovery::Fault::Timeout);
+  for (auto action : {Action::Clean, Action::Skip, Action::Partial, Action::Full})
+    TEST_ASSERT_FALSE(wake.present(panel, action));
+  TEST_ASSERT_EQUAL_UINT32(64000, wake.lastAttemptMs());
+  TEST_ASSERT_EQUAL_UINT32(1, panel.discharges);
+  TEST_ASSERT_EQUAL_UINT32(2, panel.shutdowns);
+  TEST_ASSERT_EQUAL_UINT32(2, panel.limits.size());
+  TEST_ASSERT_TRUE(panel.transfers.empty());
+  PanelRecovery nextWake;
+  TEST_ASSERT_TRUE(nextWake.present(panel, logo));
+  TEST_ASSERT_EQUAL_UINT32(33, nextWake.lastAttemptMs());
+}
+
+void test_only_timeouts_with_a_successful_shutdown_allow_another_start() {
+  for (auto failure : {Power::Error, Power::Timeout}) {
+    FakePanel panel{{failure, 2000}};
+    panel.offOk = failure != Power::Timeout;
+    PanelRecovery wake;
+    auto action = Action::Clean;
+    TEST_ASSERT_FALSE(wake.present(panel, action));
+    TEST_ASSERT_TRUE(wake.failed());
+    TEST_ASSERT_EQUAL_UINT32(1, panel.limits.size());
+    TEST_ASSERT_EQUAL_UINT32(0, panel.discharges);
+    TEST_ASSERT_TRUE(panel.transfers.empty());
+  }
+}
+
+void test_no_retry_after_pixel_transfer_error() {
+  FakePanel panel{{Power::Ready, 20}};
+  panel.transferOk = false;
+  PanelRecovery wake;
+  auto action = Action::Partial;
+  TEST_ASSERT_FALSE(wake.present(panel, action));
+  TEST_ASSERT_TRUE(wake.failed());
+  TEST_ASSERT_TRUE(wake.failure() == PanelRecovery::Fault::Transfer);
+  TEST_ASSERT_FALSE(wake.present(panel, action));
+  TEST_ASSERT_EQUAL_UINT32(1, panel.shutdowns);
+  TEST_ASSERT_EQUAL_UINT32(1, panel.limits.size());
+  TEST_ASSERT_EQUAL_UINT32(1, panel.transfers.size());
+}
+
+void test_later_draw_has_only_a_short_trial_after_recovery() {
+  FakePanel panel{{Power::Timeout, 2000}, {Power::Ready, 33}, {Power::Timeout, 2000}};
+  PanelRecovery wake;
+  auto action = Action::Full;
+  TEST_ASSERT_TRUE(wake.present(panel, action));
+  panel.clock += 30000; // alternate view
+  TEST_ASSERT_FALSE(wake.present(panel, action));
+  TEST_ASSERT_TRUE(wake.failed());
+  TEST_ASSERT_EQUAL_UINT32(3, panel.limits.size());
+  TEST_ASSERT_EQUAL_UINT32(2000, panel.limits[2]);
+  TEST_ASSERT_EQUAL_UINT32(1, panel.discharges);
+  TEST_ASSERT_EQUAL_UINT32(1, panel.transfers.size());
+}
+
+void test_server_may_shorten_but_never_extend_the_factory_timeout() {
+  for (uint32_t timeout : {750U, 4000U, UINT32_MAX}) {
+    FakePanel panel{{Power::Timeout, 750}, {Power::Ready, 10}};
+    PanelRecovery wake;
+    auto action = Action::Full;
+    TEST_ASSERT_TRUE(wake.present(panel, action, timeout));
+    TEST_ASSERT_EQUAL_UINT32(2, panel.limits.size());
+    TEST_ASSERT_EQUAL_UINT32(timeout < 2000 ? timeout : 2000, panel.limits[0]);
+    TEST_ASSERT_EQUAL_UINT32(timeout < 60000 ? timeout : 60000, panel.limits[1]);
+  }
+}
+
+void test_two_slow_power_good_phases_cannot_start_another_long_wait() {
+  // The pin and the register each have a separate timeout inside FastEPD.
+  for (uint32_t elapsed : {65000U, 119000U}) {
+    FakePanel panel{{Power::Timeout, 2000}, {Power::Ready, elapsed}, {Power::Timeout, 500}};
+    PanelRecovery wake;
+    auto action = Action::Full;
+    TEST_ASSERT_TRUE(wake.present(panel, action));
+    TEST_ASSERT_FALSE(wake.present(panel, action));
+    TEST_ASSERT_TRUE(wake.failed());
+    TEST_ASSERT_EQUAL_UINT32(elapsed == 65000 ? 3 : 2, panel.limits.size());
+    if (elapsed == 65000)
+      TEST_ASSERT_EQUAL_UINT32(500, panel.limits[2]);
+    else
+      TEST_ASSERT_TRUE(wake.failure() == PanelRecovery::Fault::Budget);
+    TEST_ASSERT_EQUAL_UINT32(1, panel.transfers.size());
+  }
+}
+
+void test_late_wifi_join_reserves_two_driver_waits_and_safe_shutdown() {
+  TEST_ASSERT_EQUAL_UINT32(60000, PanelRecovery::allowedWait(60000, 9000, true));
+  TEST_ASSERT_EQUAL_UINT32(50000, PanelRecovery::allowedWait(60000, 35000, true));
+  TEST_ASSERT_EQUAL_UINT32(2000, PanelRecovery::allowedWait(2000, 35000, true));
+  TEST_ASSERT_EQUAL_UINT32(0, PanelRecovery::allowedWait(60000, 135000, true));
+  TEST_ASSERT_EQUAL_UINT32(30000, PanelRecovery::allowedWait(60000, 135000, false));
+  TEST_ASSERT_EQUAL_UINT32(0, PanelRecovery::allowedWait(60000, UINT32_MAX, false));
+  FakePanel panel{{Power::Timeout, 2000}, {Power::Budget, 0}};
+  PanelRecovery wake;
+  auto action = Action::Clean;
+  TEST_ASSERT_FALSE(wake.present(panel, action));
+  TEST_ASSERT_TRUE(wake.failure() == PanelRecovery::Fault::Budget);
+  TEST_ASSERT_TRUE(panel.transfers.empty());
+}
+
+void setUp() {}
+void tearDown() {}
+
+int main(int, char **) {
+  UNITY_BEGIN();
+  RUN_TEST(test_skip_touches_no_hardware_and_a_healthy_partial_stays_partial);
+  RUN_TEST(test_slow_panel_recovers_with_one_clean_full_refresh_even_across_clock_wrap);
+  RUN_TEST(test_two_timeouts_block_images_cached_skips_and_status_until_next_wake);
+  RUN_TEST(test_only_timeouts_with_a_successful_shutdown_allow_another_start);
+  RUN_TEST(test_no_retry_after_pixel_transfer_error);
+  RUN_TEST(test_later_draw_has_only_a_short_trial_after_recovery);
+  RUN_TEST(test_server_may_shorten_but_never_extend_the_factory_timeout);
+  RUN_TEST(test_two_slow_power_good_phases_cannot_start_another_long_wait);
+  RUN_TEST(test_late_wifi_join_reserves_two_driver_waits_and_safe_shutdown);
+  return UNITY_END();
+}

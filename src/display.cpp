@@ -25,6 +25,9 @@
 #include <esp_rom_crc.h>
 #include <esp_system.h>
 #include <filesystem.h>
+#ifdef TRMNL_X_PANEL_RECOVERY
+#include <panel_recovery.h>
+#endif
 #include <partial_refresh.h>
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
 #include <touchbar_actions.h>
@@ -44,13 +47,24 @@ BBEPAPER bbep;
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
 
-// clang-format off
-// Slow X boards reach panel power good in up to ~54 s (60 s staging test, 11-29); the server can override it
-static const uint32_t POWER_GOOD_TIMEOUT_DEFAULT_MS = 60000;
-
 #ifdef BOARD_TRMNL_X
+// Slow X boards reach panel power good in up to ~54 s (60 s staging test, 11-29).
+#ifdef TRMNL_X_PANEL_RECOVERY
+static PanelRecovery panelRecovery;
+static uint32_t panelTimeoutMs = PanelRecovery::factoryTimeoutMs;
+bool panel_failed_this_wake() { return panelRecovery.failed(); }
+uint32_t panel_last_attempt_ms() { return panelRecovery.lastAttemptMs(); }
+#else
+static const uint32_t POWER_GOOD_TIMEOUT_DEFAULT_MS = 60000;
+#endif
+
 void display_set_power_good_timeout_ms(uint32_t ms) {
+#ifdef TRMNL_X_PANEL_RECOVERY
+  panelTimeoutMs = PanelRecovery::boundedTimeout(ms);
+  bbep.setPowerTimeout(panelTimeoutMs);
+#else
   bbep.setPowerTimeout(ms ? ms : POWER_GOOD_TIMEOUT_DEFAULT_MS);
+#endif
 }
 #endif
 
@@ -324,7 +338,7 @@ void display_wipe(void) {
   bbep.setMode(BB_MODE_1BPP);
   bbep.fillScreen(BBEP_WHITE);
   for (int i = 0; i < 100 && rc == BBEP_SUCCESS; i++) { // 200 black/white cycles should remove any ghosting
-    rc = bbep.fullUpdate(CLEAR_SLOW, true);
+    rc = display_full_update(true);
   }
   bbep.einkPower(0); // power off the display
   if (rc != BBEP_SUCCESS) {
@@ -374,7 +388,7 @@ void display_reset(void) {
     Log_error("display_reset: e-paper update failed");
   }
 #else
-  int rc = bbep.fullUpdate();
+  int rc = display_full_update();
   if (rc != BBEP_SUCCESS) {
     Log_error("FastEPD reported error %d; potentially a hardware fault", rc);
   }
@@ -566,6 +580,7 @@ static bool profile_unchanged() {
 // A successful full draw can be skipped on the next identical request, even for grayscale.
 // Only a verified monochrome draw can seed a differential update.
 bool display_can_skip_verified() {
+  if (panel_failed_this_wake()) return false;
   bool eligible = wakeup_reason == ESP_SLEEP_WAKEUP_TIMER;
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
   // An expired overlay just restored the normal frame from verified flash.
@@ -622,7 +637,107 @@ static PartialRefresh::Action compare_visible_frame() {
 }
 #endif
 
+static int update_powered_panel(bool skipClear, bool partial, bool clean, bool keepOn) {
+  if (partial) {
+    Log_info("FastEPD partial update");
+    return bbep.partialUpdate(keepOn);
+  }
+  // Only the short-lived loading screen may omit the clearing passes.
+  const bool slow = clean || (iUpdateCount & 7) == 0 || iTempProfile > 0;
+  const int clearMode = skipClear ? CLEAR_NONE : (slow ? CLEAR_SLOW : CLEAR_FAST);
+  Log_info("fullUpdate clear mode = %d\n", clearMode);
+  return bbep.fullUpdate(clearMode, keepOn);
+}
+
+#ifdef TRMNL_X_PANEL_RECOVERY
+struct XPanel {
+  bool skipClear;
+  bool keepOn;
+
+  uint32_t now() const { return millis(); }
+  void wait(uint32_t ms) const { delay(ms); }
+  bool powerOff() const { return bbep.einkPower(0) == BBEP_SUCCESS; }
+
+  PanelRecovery::Power powerOn(uint32_t timeoutMs) const {
+    timeoutMs = PanelRecovery::allowedWait(timeoutMs, millis(), wakeup_reason == ESP_SLEEP_WAKEUP_TIMER);
+    if (!timeoutMs) return PanelRecovery::Power::Budget;
+    bbep.setPowerTimeout(timeoutMs);
+    const uint32_t start = millis();
+    const int rc = bbep.einkPower(1);
+    const uint32_t elapsed = millis() - start;
+    bbep.setPowerTimeout(panelTimeoutMs);
+    if (rc != BBEP_SUCCESS || elapsed > SLOW_POWER_ON_MS) Log_error("einkPower rc %d in %" PRIu32 " ms", rc, elapsed);
+    if (rc == BBEP_SUCCESS) return PanelRecovery::Power::Ready;
+    return rc == BBEP_ERROR_TIMED_OUT ? PanelRecovery::Power::Timeout : PanelRecovery::Power::Error;
+  }
+
+  bool update(PartialRefresh::Action action) const {
+    using PartialRefresh::Action;
+    const bool clean = action == Action::Clean;
+    const int rc = update_powered_panel(skipClear && !clean, action == Action::Partial, clean, keepOn);
+    if (rc != BBEP_SUCCESS) Log_error("FastEPD update failed: %d", rc);
+    return rc == BBEP_SUCCESS;
+  }
+};
+
+static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool keepOn) {
+  if (panelRecovery.failed()) return false;
+  if (action == PartialRefresh::Action::Skip) return true;
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+  // Local diagnostics only. Never wait for a terminal or enable verbose logs.
+  static bool opened = false;
+  if (!opened && HWCDC::isPlugged()) {
+    if (!get_verbose_logging()) {
+      Serial.begin(115200);
+      Serial.setTxTimeoutMs(2);
+    }
+    opened = true;
+  }
+#endif
+  XPanel panel{skipClear, keepOn};
+  const bool shown = panelRecovery.present(panel, action, panelTimeoutMs);
+  last_panel_power_on_ms = panel_last_attempt_ms();
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+  if (opened && HWCDC::isPlugged()) {
+    using Fault = PanelRecovery::Fault;
+    const char *result = "ok";
+    switch (panelRecovery.failure()) {
+    case Fault::None:
+      break;
+    case Fault::Budget:
+      result = "budget";
+      break;
+    case Fault::Timeout:
+      result = "power-timeout";
+      break;
+    case Fault::Power:
+      result = "power-error";
+      break;
+    case Fault::Transfer:
+      result = "transfer-error";
+      break;
+    }
+    Serial.printf("TRMNL panel=%s startup_ms=%" PRIu32 "\r\n", result, panel_last_attempt_ms());
+  }
+#endif
+  return shown;
+}
+#endif
+
+int display_full_update(bool keepOn) {
+#ifdef TRMNL_X_PANEL_RECOVERY
+  auto action = PartialRefresh::Action::Clean;
+  return present_x_frame(action, false, keepOn) ? BBEP_SUCCESS : BBEP_IO_ERROR;
+#else
+  return keepOn ? bbep.fullUpdate(CLEAR_SLOW, true) : bbep.fullUpdate();
+#endif
+}
+
+#ifdef TRMNL_X_PANEL_RECOVERY
+static bool refresh_fastepd(bool bSkipClear, PartialRefresh::Action &action) {
+#else
 static bool refresh_fastepd(bool bSkipClear, bool partial, bool clean) {
+#endif
   if (bbep.getMode() == BB_MODE_4BPP) {
     int rc = bbep.setCustomMatrix(u8_graytable, sizeof(u8_graytable));
     if (rc != BBEP_SUCCESS) {
@@ -630,6 +745,9 @@ static bool refresh_fastepd(bool bSkipClear, bool partial, bool clean) {
       return false;
     }
   }
+#ifdef TRMNL_X_PANEL_RECOVERY
+  return present_x_frame(action, bSkipClear, false);
+#else
   uint32_t power_on_start_ms = millis();
   int rc = bbep.einkPower(1);
   uint32_t power_on_ms = millis() - power_on_start_ms;
@@ -637,23 +755,13 @@ static bool refresh_fastepd(bool bSkipClear, bool partial, bool clean) {
   if (rc != BBEP_SUCCESS || power_on_ms > SLOW_POWER_ON_MS) {
     Log_error("einkPower rc %d in %" PRIu32 " ms", rc, power_on_ms);
   }
-  if (rc == BBEP_SUCCESS) {
-    if (partial) {
-      Log_info("FastEPD partial update");
-      rc = bbep.partialUpdate(false);
-    } else {
-      // Only the short-lived loading screen may omit the clearing passes.
-      const bool slow = clean || (iUpdateCount & 7) == 0 || iTempProfile > 0;
-      const int clearMode = bSkipClear ? CLEAR_NONE : (slow ? CLEAR_SLOW : CLEAR_FAST);
-      Log_info("fullUpdate clear mode = %d\n", clearMode);
-      rc = bbep.fullUpdate(clearMode, false);
-    }
-  }
+  if (rc == BBEP_SUCCESS) rc = update_powered_panel(bSkipClear, partial, clean, false);
   if (rc != BBEP_SUCCESS) {
     bbep.einkPower(0);
     Log_error("FastEPD reported error %d; potentially a hardware fault", rc);
   }
   return rc == BBEP_SUCCESS;
+#endif
 }
 #endif // BB_EPAPER
 
@@ -668,6 +776,7 @@ ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bW
   bool bAlloc;
 
   Log_info("display_show_image start");
+  if (panel_failed_this_wake()) return ImageDrawResult::PanelFailed;
   Log_info("maximum_compatibility = %d\n", apiDisplayResult.response.maximum_compatibility);
 #ifdef TRMNL_FASTEPD_PARTIAL
   if (!bbep.currentBuffer() || !bbep.previousBuffer() || !bbep.tempBuffer()) return ImageDrawResult::NoMemory;
@@ -686,7 +795,7 @@ ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bW
 #else
   const Action fallback = Action::Full;
 #endif
-  const Action action = track ? compare_visible_frame() : fallback;
+  Action action = track ? compare_visible_frame() : fallback;
   // FastEPD mutates the previous buffer before the panel confirms success.
   history.valid = false;
 #endif
@@ -705,8 +814,12 @@ ImageDrawResult display_show_image(uint8_t *image_buffer, int data_size, bool bW
   display_set_power_good_timeout_ms(apiDisplayResult.received ? apiDisplayResult.response.power_good_timeout : 0);
 #endif
 #ifdef TRMNL_FASTEPD_PARTIAL
+#ifdef TRMNL_X_PANEL_RECOVERY
+  if (!refresh_fastepd(bSkipClear, action)) return ImageDrawResult::PanelFailed;
+#else
   if (action != Action::Skip && !refresh_fastepd(bSkipClear, action == Action::Partial, action == Action::Clean))
     return ImageDrawResult::PanelFailed;
+#endif
   if (track) history.commit(action, esp_rom_crc32_le(0, image_buffer, data_size));
   if (action == Action::Skip) {
     Log_info("Identical monochrome pixels, skipped panel update");

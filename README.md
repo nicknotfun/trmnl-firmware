@@ -448,6 +448,38 @@ the next timer wake checks for release before rearming touch.
 Return distinct filenames for distinct images using the usual display response.
 A server that ignores the header serves its usual image.
 
+### Recovering a verified X display
+
+A configured X checks in before its first draw. A signed update that is due
+gets the first full refresh for its notice. If the power-good check times out,
+the display turns the panel off, waits two seconds and tries once more. The
+second attempt allows up to the factory 60 seconds per check, limited by the
+remaining wake time. A recovered panel gets a clean full refresh. A failed
+transfer ends drawing for that wake. Panel failures back off independently
+of network failures, without changing the saved healthy interval or marking
+an undrawn image as visible. If the temporary view cannot be restored, the
+next ordinary refresh gets a fresh power budget after a five-second sleep.
+
+On an attached USB data connection, look for a line such as
+`TRMNL panel=power-timeout startup_ms=64000`. This diagnostic contains no
+device identifier or image data. It leaves verbose logging and uploads off.
+The USB port normally disappears during deep sleep.
+
+An ESP32-S3 held in ROM download mode cannot run the application or receive
+an update. Return the dock to its normal position. On Linux with esptool 5.x,
+close serial monitors and check the port against the display's full MAC.
+The operator needs permission to check open file descriptors in `/proc`.
+
+```sh
+python3 scripts/recover_x.py --port /dev/ttyACM0 --mac "$DISPLAY_MAC"
+```
+
+Only after the check confirms ROM mode with the boot pin released, repeat
+the command with `--watchdog-reset --confirm-mac "$DISPLAY_MAC"`. This asks
+the chip to sample the boot pin again and leaves flash untouched. Verify
+the next two check-ins and the physical screen. A persistent power timeout
+after a cold restart warrants checking the panel hardware and power supply.
+
 ### Signed OTA for the verified X profile
 
 Set both environment variables when building the application. Use the same P-256

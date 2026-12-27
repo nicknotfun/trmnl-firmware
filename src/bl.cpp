@@ -20,7 +20,7 @@ void frameInit(void);
 #include <panel_power_check.h>
 #include <touchbar_actions.h>
 #endif
-#ifdef TRMNL_TOUCH_ALTERNATE_VIEW
+#if defined(TRMNL_TOUCH_ALTERNATE_VIEW) || defined(TRMNL_X_PANEL_RECOVERY)
 #include "displayed_image.h"
 #endif
 
@@ -29,6 +29,11 @@ static void showScreen(bool should_show_error_now) {
   https_request_err_e request_result = downloadAndShow(battery_voltage);
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
   touchbar_finish_view_request();
+#endif
+#ifdef TRMNL_X_PANEL_RECOVERY
+  // A failed offline restore also invalidates the ordinary frame.
+  if (panel_failed_this_wake() && (request_result == HTTPS_SUCCESS || request_result == HTTPS_NO_ERR))
+    request_result = HTTPS_DISPLAY_FAILED;
 #endif
 #ifdef TRMNL_LOCAL_SERVER
   // Covers terminal failures before a warning or retry sleep. A screen wipe has already refetched.
@@ -43,7 +48,9 @@ static void showScreen(bool should_show_error_now) {
   submitStoredLogs();
   showFriendlyIdIfUnregistered(request_result);
   resetIfRequested(request_result);
+#if !defined(TRMNL_X_PANEL_RECOVERY) || !defined(TRMNL_OTA_RELEASE)
   updateFirmwareIfDue();
+#endif
   showRequestResult(request_result);
 }
 
@@ -66,12 +73,27 @@ void bl_init(void) {
 #ifdef TRMNL_TOUCH_ALTERNATE_VIEW
   if (stay_awake_for_touchbar) show_wake_logo = false;
 #endif
+#ifdef TRMNL_X_PANEL_RECOVERY
+  // On a configured device the first panel startup belongs to the current
+  // image or signed update. A slow logo must not hold up the first check-in.
+  const bool configured = WifiCaptivePortal.isSaved() && preferences.isKey(PREFERENCES_API_KEY) &&
+                          preferences.isKey(PREFERENCES_FRIENDLY_ID);
+  if (configured && show_wake_logo) {
+    DisplayedImage::cover();
+    need_to_refresh_display = 1;
+    show_wake_logo = false;
+  }
+#endif
   if (show_wake_logo) showWakeLogo();
   logVersions();
 #ifdef BOARD_TRMNL_X
   // Warehouse and returns: power on or reset the X near this network (by default the OG QA's
   // network). Not after a software restart, such as the one after every update.
-  if (esp_reset_reason() == ESP_RST_POWERON && findNetwork(QA_NETWORK_SSID)) {
+  if (esp_reset_reason() == ESP_RST_POWERON &&
+#ifdef TRMNL_X_PANEL_RECOVERY
+      !configured &&
+#endif
+      findNetwork(QA_NETWORK_SSID)) {
     checkPanelPower();
     goToSleep();
   }
