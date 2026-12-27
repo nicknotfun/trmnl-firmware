@@ -15,10 +15,15 @@ def instrument(src):
     start = text.index(b"int EPDiyV7EinkPower(void *pBBEP, int bOn)\n{")
     end = text.index(b"} /* EPDiyV7EinkPower() */", start)
     first, middle, last = text[start:end].split(trigger)
+    start_sequence = b"        gpio_set_level((gpio_num_t)pState->panelDef.ioSPV, 1);"
     power_up = b"        bbepPCA9535DigitalWrite(11, 1); // PWRUP on"
     pin_wait = b"        while (millis() < iTimeout && !(bbepPCA9535DigitalRead(14))) { // CFG_PIN_PWRGOOD"
-    if first.count(power_up) != 1 or first.count(pin_wait) != 1:
+    if first.count(start_sequence) != 1 or first.count(power_up) != 1 or first.count(pin_wait) != 1:
         raise ValueError("Unrecognized X control sequence")
+    # After the already-powered fast path, before *any* panel pin rises.
+    first = first.replace(start_sequence, b"""        extern bool trmnlPanelPrepare();
+        if (!trmnlPanelPrepare()) return BBEP_IO_ERROR;
+""" + start_sequence)
     first = first.replace(power_up, b"""        extern bool trmnlPanelStandby();
         if (!trmnlPanelStandby()) {
             pState->pwr_on = 1;

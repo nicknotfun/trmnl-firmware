@@ -704,6 +704,20 @@ struct XPanelBus {
 };
 
 static XPanelRetry *observedRetry = nullptr;
+static uint32_t lastPanelDropMs = 0;
+
+bool trmnlPanelPrepare() {
+  // A rapid second draw in the same wake must not interrupt discharge.
+  // There is no extra delay on a normal timer refresh or keep-on update.
+  if (lastPanelDropMs) {
+    const uint32_t elapsed = millis() - lastPanelDropMs;
+    if (elapsed < 260) delay(260 - elapsed);
+    lastPanelDropMs = 0;
+  }
+  if (!observedRetry || !observedRetry->guarded) return true;
+  XPanelBus bus;
+  return observedRetry->beforeWake(bus);
+}
 
 bool trmnlPanelStandby() {
   if (!observedRetry || !observedRetry->guarded) return true;
@@ -717,9 +731,11 @@ bool trmnlPanelStandby() {
 // FastEPD calls this with PWRUP, VCOM_CTRL, OE and GMOD low, before
 // dropping WAKEUP. The observation window ends before a successful draw.
 void trmnlPanelDischarge() {
-  if (!observedRetry) return;
-  XPanelBus bus;
-  observedRetry->off.discharge(bus, observedRetry->requestAllowed);
+  if (observedRetry) {
+    XPanelBus bus;
+    observedRetry->off.discharge(bus, observedRetry->requestAllowed);
+  }
+  lastPanelDropMs = millis();
 }
 
 void trmnlPanelSample() {
@@ -744,9 +760,9 @@ struct XPanel {
   bool keepOn;
   bool allowLong;
   bool retry = false;
-  uint32_t retryLimit = 0;
+  bool external = false;
+  uint32_t retryLimit = 0, retryElapsed = 0;
   XPanelRetry first{}, second{};
-  XPanelRetry::Shutdown initial{};
 
   uint32_t now() const { return millis(); }
   void wait(uint32_t ms) {
@@ -763,30 +779,25 @@ struct XPanel {
     XPanelRetry &check = retry ? second : first;
     check.cold = retry;
     check.requestAllowed = allowLong && (!retry || first.off.requested < 0);
-    auto result = PanelRecovery::Power::Error;
-    if (!retry || check.prepare(bus)) {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
-      check.monitor = HWCDC::isPlugged();
-      if (check.monitor) {
-        if (!retry) initial.observeSleep(bus);
-        check.wifi = WiFi.getMode();
-        check.modem = bus.read(XPanelRetry::expander, 0);
-        check.portDir = bus.read(XPanelRetry::expander, 6);
-        check.before.read(bus);
-      }
+    check.monitor = HWCDC::isPlugged();
+    if (check.monitor) {
+      check.wifi = WiFi.getMode();
+      check.modem = bus.read(XPanelRetry::expander, 0);
+      check.portDir = bus.read(XPanelRetry::expander, 6);
+      check.before.read(bus);
+    }
 #endif
-      check.guarded = retry || cooldown.active() || check.monitor;
-      if (retry) {
-        first.off.observeSleep(bus);
-        retryLimit = timeoutMs;
-      }
-      observedRetry = &check;
-      result = startPower(timeoutMs);
-      observedRetry = nullptr;
-      // Refusing to start on energized rails is recoverable only after
-      // the shutdown sequence and an independently verified idle state.
-      if (check.retained) result = PanelRecovery::Power::Timeout;
-      if (check.monitor && result != PanelRecovery::Power::Ready && result != PanelRecovery::Power::Budget) {
+    check.guarded = retry || cooldown.active() || check.monitor || wakeup_reason == ESP_SLEEP_WAKEUP_UNDEFINED;
+    observedRetry = &check;
+    auto result = startPower(timeoutMs);
+    observedRetry = nullptr;
+    // Only a completed shutdown permits the cold retry. If STANDBY is
+    // already pending we have not touched the panel at all.
+    if (check.retained && !check.passive) result = PanelRecovery::Power::Timeout;
+    if (result != PanelRecovery::Power::Ready && result != PanelRecovery::Power::Budget) {
+      external = XPanelRetry::externalPower(bus);
+      if (check.monitor && !check.passive) {
         delay(260);
         check.off.observeSleep(bus);
       }
@@ -795,13 +806,17 @@ struct XPanel {
     return result;
   }
 
-  PanelRecovery::Power startPower(uint32_t timeoutMs) const {
+  PanelRecovery::Power startPower(uint32_t timeoutMs) {
     timeoutMs = PanelRecovery::allowedWait(timeoutMs, millis(), wakeup_reason == ESP_SLEEP_WAKEUP_TIMER);
     if (!timeoutMs) return PanelRecovery::Power::Budget;
     bbep.setPowerTimeout(timeoutMs);
     const uint32_t start = millis();
     const int rc = bbep.einkPower(1);
     const uint32_t elapsed = millis() - start;
+    if (retry) {
+      retryLimit = timeoutMs;
+      retryElapsed = elapsed;
+    }
     bbep.setPowerTimeout(panelTimeoutMs);
     if (rc != BBEP_SUCCESS || elapsed > SLOW_POWER_ON_MS) Log_error("einkPower rc %d in %" PRIu32 " ms", rc, elapsed);
     if (rc == BBEP_SUCCESS) return PanelRecovery::Power::Ready;
@@ -840,11 +855,18 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
     cooldown.recovered();
   } else if (panel.second.retained || (panel.first.retained && !panel.retry) ||
              (panelRecovery.failure() == PanelRecovery::Fault::Timeout && panel.retryLimit >= 50000 &&
-              panel_last_attempt_ms() >= 50000)) {
-    cooldown.recordTimeout(esp_rtc_get_time_us(), power().usbStatus() == UsbStatus::CONNECTED);
+              panel.retryElapsed >= 50000)) {
+    cooldown.recordTimeout(esp_rtc_get_time_us(), panel.external);
   }
   last_panel_power_on_ms = panel_last_attempt_ms();
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+  // Carry one previous wake's result through deep sleep so a battery
+  // test can be inspected on reconnect. No identifiers or flash writes.
+  struct PreviousProbe {
+    int valid, shown, external, enabled, pg, passive;
+    uint32_t duration;
+  };
+  static RTC_DATA_ATTR PreviousProbe previous{};
   if (opened && HWCDC::isPlugged()) {
     using Fault = PanelRecovery::Fault;
     const char *result = "ok";
@@ -865,9 +887,13 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
       break;
     }
     Serial.printf("TRMNL panel=%s startup_ms=%" PRIu32 "\r\n", result, panel_last_attempt_ms());
+    if (previous.valid) {
+      Serial.printf("TRMNL prior=%d,%d,%d,%d,%d,%" PRIu32 "\r\n", previous.shown, previous.external,
+                    previous.enabled, previous.pg, previous.passive, previous.duration);
+    }
     if (panel.retry || !shown) {
       const auto &d = panel.retry ? panel.second : panel.first;
-      const auto &i = panel.initial;
+      const auto &i = panel.first.initial;
       Serial.printf("TRMNL pre=%d,%d,%d,%d,%d,%d,%d,%d\r\n", i.asleepPins, i.probe, i.sleepEnable, i.sleepGood,
                     panel.first.standby, panel.first.standbyGood, panel.second.standby, panel.second.standbyGood);
       auto logOff = [](const char *phase, const XPanelRetry::Shutdown &s) {
@@ -875,7 +901,13 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
                       s.finalGood, s.asleepPins, s.probe, s.sleepEnable, s.sleepGood);
       };
       logOff("off", panel.first.off);
-      if (panel.retry) logOff("end", panel.second.off);
+      if (panel.retry) {
+        logOff("end", panel.second.off);
+        const auto &j = panel.second.initial;
+        const auto &f = panel.first;
+        Serial.printf("TRMNL late=%d,%d,%d,%d,%d,%d,%d,%d\r\n", j.asleepPins, j.probe, j.sleepEnable, j.sleepGood,
+                      f.pins, f.good, f.int1, f.int2);
+      }
       Serial.printf("TRMNL retry=%s dir=%d latch=%d repaired=%d pins=%d pg=%d int1=%d int2=%d\r\n", d.stage,
                     d.direction, d.outputs, d.repaired, d.pins, d.good, d.int1, d.int2);
       Serial.printf("TRMNL start=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n", d.revision, d.standby, d.order, d.spacing,
@@ -885,6 +917,8 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
                     d.before.milliamps, d.loaded.millivolts, d.loaded.milliamps);
     }
   }
+  previous = {1, shown, shown ? -1 : int(panel.external), panel.first.initial.sleepEnable,
+              panel.first.initial.sleepGood, panel.first.passive, panel_last_attempt_ms()};
 #endif
   return shown;
 }

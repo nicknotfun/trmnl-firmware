@@ -14,7 +14,7 @@ struct XPanelRetry {
   const char *stage = "bus";
   bool repaired = false;
   bool monitor = false, spaced = false;
-  bool cold = false, guarded = false, retained = false, requestAllowed = false;
+  bool cold = false, guarded = false, retained = false, requestAllowed = false, passive = false;
   int standbyGood = -1;
   int revision = -1, standby = -1, order = -1, spacing = -1, down = -1, downDelay = -1, active = -1;
   int standbyPins = -1, modem = -1, portDir = -1, polarity = -1, wifi = -1;
@@ -25,6 +25,15 @@ struct XPanelRetry {
 
   static bool known(int id) { return id == 0x45 || id == 0x55 || id == 0x65 || id == 0x66; }
   static bool idle(int enabled, int pg) { return (enabled == 0 || enabled == 0x20) && pg == 0; }
+
+  // BQ25616 PG is active low on P0_0. An uncertain power source must
+  // not shorten the battery cooldown.
+  template <class Bus> static bool externalPower(Bus &bus) {
+    const int dir = bus.read(expander, 6);
+    if (dir < 0 || !(dir & 1) || bus.read(expander, 4) != 0) return false;
+    const int state = bus.read(expander, 0);
+    return state >= 0 && !(state & 1);
+  }
 
   // TCA9535 output latches alone cannot confirm the level at the pins.
   template <class Bus> static bool controlsMatch(Bus &bus, int expected) {
@@ -61,6 +70,7 @@ struct XPanelRetry {
     // An address ACK with WAKEUP low is unexpected. A NACK alone
     // never authorizes a retry. Check ENABLE and PG again on wake.
     template <class Bus> void observeSleep(Bus &bus) {
+      probe = sleepEnable = sleepGood = -1;
       asleepPins = bus.read(expander, 1);
       if (asleepPins < 0 || (asleepPins & controls) || !controlsMatch(bus, 0)) return;
       probe = bus.probeSupply();
@@ -70,7 +80,23 @@ struct XPanelRetry {
       }
     }
   };
-  Shutdown off;
+  Shutdown initial, off;
+
+  // Don't pulse any panel controls when the regulator is still busy
+  // shutting down. A reset processor can encounter the same condition.
+  template <class Bus> bool beforeWake(Bus &bus) {
+    if (!prepare(bus)) return false;
+    initial.observeSleep(bus);
+    const int enabled = initial.sleepEnable;
+    const int pgBefore = initial.sleepGood;
+    if (initial.probe < 0) return false;
+    if (initial.probe != 0) return initial.probe == 2; // address NACK in SLEEP
+    if (enabled < 0 || pgBefore < 0) return false;
+    if (idle(enabled, pgBefore) || (requestAllowed && !(enabled & 0xc0))) return true;
+    retained = passive = true;
+    stage = "pending";
+    return false;
+  }
 
   template <class Bus> bool prepare(Bus &bus) {
     direction = bus.read(expander, 7);

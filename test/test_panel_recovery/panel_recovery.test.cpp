@@ -266,6 +266,7 @@ void test_timeout_snapshot_distinguishes_rail_fault_and_missing_pmic() {
 struct StartBus {
   int standbyPins = 0x23;
   int latch = 0x23, direction = 0xc0, polarity = 0;
+  int lowPins = 0xfe, lowDirection = 1, lowPolarity = 0;
   int revision = 0x65;
   int enabled = 0;
   int pg = 0;
@@ -276,6 +277,10 @@ struct StartBus {
   int secondEnable = -2, secondLatch = -2;
   int requestResult = 0, probeResult = 2, requestedEnable = -1;
   unsigned enableReads = 0, latchReads = 0, waits = 0, probes = 0, supplyReads = 0;
+  void releaseInputs() {
+    ++writes;
+    if (!ignore) direction |= 0xc0;
+  }
   void waitMs(uint32_t ms) {
     TEST_ASSERT_EQUAL_UINT32(260, ms);
     ++waits;
@@ -303,9 +308,12 @@ struct StartBus {
   int read(uint8_t addr, uint8_t reg) {
     ++reads;
     if (addr == 0x20) {
+      if (reg == 0) return lowPins;
       if (reg == 1) return standbyPins;
       if (reg == 3) return ++latchReads == 2 && secondLatch != -2 ? secondLatch : latch;
+      if (reg == 4) return lowPolarity;
       if (reg == 5) return polarity;
+      if (reg == 6) return lowDirection;
       if (reg == 7) return direction;
       return -1;
     }
@@ -486,6 +494,140 @@ void test_sleep_readback_requires_off_controls_ack_and_known_supply() {
   }
 }
 
+void test_external_power_requires_verified_active_low_charger_input() {
+  StartBus bus;
+  TEST_ASSERT_TRUE(XPanelRetry::externalPower(bus));
+  bus.lowPins = 0xff;
+  TEST_ASSERT_FALSE(XPanelRetry::externalPower(bus));
+  bus.lowPins = -1;
+  TEST_ASSERT_FALSE(XPanelRetry::externalPower(bus));
+  bus.lowPins = 0;
+  bus.lowDirection = 0xff;
+  TEST_ASSERT_TRUE(XPanelRetry::externalPower(bus));
+  for (int invalid : {0, 0xfe, -1}) {
+    bus.lowDirection = invalid;
+    TEST_ASSERT_FALSE(XPanelRetry::externalPower(bus));
+  }
+  bus.lowDirection = 1;
+  for (int invalid : {1, 0x80, -1}) {
+    bus.lowPolarity = invalid;
+    TEST_ASSERT_FALSE(XPanelRetry::externalPower(bus));
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  TEST_ASSERT_EQUAL_UINT32(0, bus.supplyReads);
+}
+
+void test_sleep_nack_discards_previous_ack_and_supply_samples() {
+  StartBus bus;
+  bus.latch = bus.standbyPins = 0;
+  bus.probeResult = 0;
+  bus.enabled = 0x63;
+  bus.pg = 0xaa;
+  XPanelRetry::Shutdown off;
+  off.observeSleep(bus);
+  TEST_ASSERT_EQUAL_INT(0, off.probe);
+  TEST_ASSERT_EQUAL_INT(0x63, off.sleepEnable);
+  TEST_ASSERT_EQUAL_INT(0xaa, off.sleepGood);
+  bus.probeResult = 2;
+  off.observeSleep(bus);
+  TEST_ASSERT_EQUAL_INT(2, off.probe);
+  TEST_ASSERT_EQUAL_INT(-1, off.sleepEnable);
+  TEST_ASSERT_EQUAL_INT(-1, off.sleepGood);
+  bus.standbyPins = -1;
+  off.observeSleep(bus);
+  TEST_ASSERT_EQUAL_INT(-1, off.probe);
+  TEST_ASSERT_EQUAL_UINT32(2, bus.probes);
+  TEST_ASSERT_EQUAL_UINT32(3, bus.supplyReads);
+}
+
+void test_pending_standby_is_passive_even_when_a_request_would_otherwise_be_allowed() {
+  for (int enabled : {0x62, 0x63}) {
+    for (bool allowed : {false, true}) {
+      StartBus bus;
+      bus.latch = bus.standbyPins = 0;
+      bus.probeResult = 0;
+      bus.enabled = enabled;
+      bus.pg = enabled == 0x62 ? 0xa8 : 0xaa;
+      XPanelRetry check;
+      check.requestAllowed = allowed;
+      TEST_ASSERT_FALSE(check.beforeWake(bus));
+      TEST_ASSERT_TRUE(check.passive);
+      TEST_ASSERT_TRUE(check.retained);
+      TEST_ASSERT_EQUAL_STRING("pending", check.stage);
+      TEST_ASSERT_EQUAL_INT(enabled, check.initial.sleepEnable);
+      TEST_ASSERT_EQUAL_INT(bus.pg, check.initial.sleepGood);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.waits);
+      TEST_ASSERT_EQUAL_INT(0, bus.latch);
+    }
+  }
+}
+
+void test_retained_rails_can_only_enter_controlled_shutdown_when_authorized() {
+  for (bool allowed : {false, true}) {
+    StartBus bus;
+    bus.latch = bus.standbyPins = 0;
+    bus.probeResult = 0;
+    bus.enabled = 0x22;
+    bus.pg = 0xa8;
+    XPanelRetry check;
+    check.requestAllowed = allowed;
+    TEST_ASSERT_EQUAL(allowed, check.beforeWake(bus));
+    TEST_ASSERT_EQUAL(!allowed, check.passive);
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+    if (!allowed) continue;
+    bus.latch = bus.standbyPins = 0x23;
+    TEST_ASSERT_FALSE(check.enterStandby(bus));
+    TEST_ASSERT_TRUE(check.retained);
+    TEST_ASSERT_FALSE(check.spaced);
+    bus.latch = bus.standbyPins = 0x20;
+    check.off.discharge(bus, check.requestAllowed);
+    TEST_ASSERT_EQUAL_UINT32(1, bus.writes);
+    TEST_ASSERT_EQUAL_INT(0x22, bus.requestedEnable);
+    TEST_ASSERT_EQUAL_INT(0, check.off.finalGood);
+  }
+}
+
+void test_before_wake_requires_idle_ack_or_address_nack_and_valid_controls() {
+  for (int result : {-1, 0, 1, 2, 3, 4, 5}) {
+    StartBus bus;
+    bus.latch = bus.standbyPins = 0;
+    bus.probeResult = result;
+    XPanelRetry check;
+    TEST_ASSERT_EQUAL(result == 0 || result == 2, check.beforeWake(bus));
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  }
+  for (int i = 0; i < 5; ++i) {
+    StartBus bus;
+    bus.latch = bus.standbyPins = 0;
+    bus.probeResult = 0;
+    if (i == 0) bus.revision = 0x77;
+    if (i == 1) bus.enabled = -1;
+    if (i == 2) bus.pg = -1;
+    if (i == 3) bus.latch = 0x20;
+    if (i == 4) bus.standbyPins = 0x40;
+    XPanelRetry check;
+    check.requestAllowed = true;
+    TEST_ASSERT_FALSE(check.beforeWake(bus));
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  }
+}
+
+void test_first_guarded_wake_can_repair_inputs_and_must_verify_them() {
+  for (bool ignored : {false, true}) {
+    StartBus bus;
+    bus.direction = bus.latch = bus.standbyPins = 4; // unrelated battery pin
+    bus.ignore = ignored;
+    XPanelRetry check;
+    TEST_ASSERT_EQUAL(!ignored, check.beforeWake(bus));
+    TEST_ASSERT_EQUAL(!ignored, check.repaired);
+    TEST_ASSERT_EQUAL_INT(ignored ? 4 : 0xc4, bus.direction);
+    TEST_ASSERT_EQUAL_INT(4, bus.latch);
+    TEST_ASSERT_EQUAL_UINT32(1, bus.writes);
+    TEST_ASSERT_EQUAL_UINT32(ignored ? 0 : 1, bus.probes);
+  }
+}
+
 void test_early_samples_bounded_and_only_with_usb_observer() {
   StartBus bus;
   XPanelRetry check;
@@ -538,6 +680,12 @@ int main(int, char **) {
   RUN_TEST(test_discharge_never_writes_on_healthy_or_unverified_shutdown);
   RUN_TEST(test_failed_or_ignored_standby_write_does_not_repeat_or_mask_retained_power);
   RUN_TEST(test_sleep_readback_requires_off_controls_ack_and_known_supply);
+  RUN_TEST(test_external_power_requires_verified_active_low_charger_input);
+  RUN_TEST(test_sleep_nack_discards_previous_ack_and_supply_samples);
+  RUN_TEST(test_pending_standby_is_passive_even_when_a_request_would_otherwise_be_allowed);
+  RUN_TEST(test_retained_rails_can_only_enter_controlled_shutdown_when_authorized);
+  RUN_TEST(test_before_wake_requires_idle_ack_or_address_nack_and_valid_controls);
+  RUN_TEST(test_first_guarded_wake_can_repair_inputs_and_must_verify_them);
   RUN_TEST(test_early_samples_bounded_and_only_with_usb_observer);
   RUN_TEST(test_short_probe_has_no_second_start_or_discharge_delay);
   return UNITY_END();
