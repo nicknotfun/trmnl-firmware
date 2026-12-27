@@ -452,10 +452,11 @@ A server that ignores the header serves its usual image.
 
 A configured X checks in before its first draw. A signed update that is due
 gets the first full refresh for its notice. If the power-good check times out,
-the display turns the panel off, waits two seconds and tries once more. The
-second attempt allows up to the factory 60 seconds per check, limited by the
-remaining wake time. A recovered panel gets a clean full refresh. A failed
-transfer ends drawing for that wake. Panel failures back off independently
+the driver requests shutdown. When the cooldown permits, it waits two seconds
+and checks for a safe restart. A second attempt allows up to the factory
+60 seconds per check, limited by the remaining wake time. A recovered panel
+gets a clean full refresh. A failed transfer ends drawing for that wake.
+Panel failures back off independently
 of network failures, without changing the saved healthy interval or marking
 an undrawn image as visible. If the temporary view cannot be restored, the
 next ordinary refresh gets a fresh power budget after a five-second sleep.
@@ -465,20 +466,39 @@ On an attached USB data connection, look for a line such as
 device identifier or image data. It leaves verbose logging and uploads off.
 The USB port normally disappears during deep sleep.
 
-During the retry, the panel has exclusive use of the shared touch controller
+During panel power-up, the panel has exclusive use of the shared touch controller
 bus. With the panel controls low, the firmware can restore the two status
 pins to inputs and verify the result. A second USB line reports the retry
 stage and decimal register readings. A value of `-1` means unavailable.
 For a timeout, `pin` means the power-good input stayed low and `register`
-means the supply status check timed out. Capture `pg`, `int1` and `int2`
-for support. No diagnostic reading authorizes a refresh.
+means the supply status check timed out. `retained` means the controller
+reported active supplies in standby. `pending` means the firmware left
+the panel controls low. No diagnostic reading authorizes a refresh.
 
 The verified profile instruments a build-local copy of the pinned FastEPD
-driver. On the cold retry only, it separates WAKEUP and PWRUP. On a known
-TPS65185 in standby with factory defaults and inactive supplies, it temporarily
+driver. Guarded starts include restarts, USB monitoring, cooldown and cold
+retries. They check the control pins before waking the supply and verify
+standby before raising PWRUP. On a cold retry with a known TPS65185 in
+standby, factory defaults and inactive supplies, the firmware temporarily
 spaces startup steps 12 ms apart. SLEEP resets this timing. The sequence order,
 voltage settings and both power-good checks are unchanged. Review
 `scripts/extra/panel_timeout.py` when changing the FastEPD revision.
+
+After a failed start, the driver keeps WAKEUP high for 260 ms after the
+other controls drop. If a known controller still shows enabled rails, a
+single masked STANDBY request is allowed after verifying the controls
+and the ENABLE register again. A pending transition blocks further writes.
+See [TI's power sequencing and standby description](https://www.ti.com/lit/ds/symlink/tps65185.pdf#page=19).
+The X firmware has no documented control to disconnect the panel supply input.
+
+USB `pre` logs input pins, I²C probe result (0 for ACK, 2 for address NACK),
+ENABLE and PG with WAKEUP low, then ENABLE and PG at each standby check.
+`off` and `end` report each shutdown's ENABLE and PG before and after the
+standby request, with the request result in the middle, then the four sleep
+readings. `late` gives the second sleep probe and the first fault snapshot.
+`prior` gives the preceding attempt's draw success, confirmed external power
+on failure, initial ENABLE and PG, passive check flag and elapsed startup
+milliseconds. The previous result lives in RTC memory across deep sleep.
 
 USB `start` records revision, standby ENABLE, four sequence registers, input
 and polarity bytes, whether the spacing change was verified and active ENABLE.
