@@ -476,8 +476,9 @@ reported active supplies in standby. `pending` means the firmware left
 the panel controls low. No diagnostic reading authorizes a refresh.
 
 The verified profile instruments a build-local copy of the pinned FastEPD
-driver. Guarded starts include restarts, USB monitoring, cooldown and cold
-retries. They check the control pins before waking the supply and verify
+driver. Guarded starts include USB monitoring, cooldown and cold retries.
+Healthy restarts use the same startup sequence as timer wakes. Guarded
+starts check the control pins before waking the supply and verify
 standby before raising PWRUP. On a cold retry with a known TPS65185 in
 standby, factory defaults and inactive supplies, the firmware temporarily
 spaces startup steps 12 ms apart. SLEEP resets this timing. The sequence order,

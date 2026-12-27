@@ -788,7 +788,10 @@ struct XPanel {
       check.before.read(bus);
     }
 #endif
-    check.guarded = retry || cooldown.active() || check.monitor || wakeup_reason == ESP_SLEEP_WAKEUP_UNDEFINED;
+    // A normal reboot (including the first frame after OTA) must use the
+    // same startup sequence as a healthy timer wake. A sleeping supply
+    // need not respond to I2C. Keep diagnostics on the fault/USB paths.
+    check.guarded = retry || cooldown.active() || check.monitor;
     observedRetry = &check;
     auto result = startPower(timeoutMs);
     observedRetry = nullptr;
