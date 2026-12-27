@@ -473,10 +473,23 @@ For a timeout, `pin` means the power-good input stayed low and `register`
 means the supply status check timed out. Capture `pg`, `int1` and `int2`
 for support. No diagnostic reading authorizes a refresh.
 
-The verified profile builds a local copy of the pinned FastEPD driver with
-two timeout callbacks. They sample the controller before it shuts down and
-loses its fault status. Review `scripts/extra/panel_timeout.py` when changing
-the FastEPD revision. The installed library is left untouched.
+The verified profile instruments a build-local copy of the pinned FastEPD
+driver. On the cold retry only, it separates WAKEUP and PWRUP. On a known
+TPS65185 in standby with factory defaults and inactive supplies, it temporarily
+spaces startup steps 12 ms apart. SLEEP resets this timing. The sequence order,
+voltage settings and both power-good checks are unchanged. Review
+`scripts/extra/panel_timeout.py` when changing the FastEPD revision.
+
+USB `start` records revision, standby ENABLE, four sequence registers, input
+and polarity bytes, whether the spacing change was verified and active ENABLE.
+`trace` samples PG during startup. `load` reports Wi-Fi mode, expander port 0
+input and direction, then battery mV and signed average mA before and under
+load. Zero mV means unavailable. A fuel gauge cannot detect very short dips.
+
+After a sustained timeout, short probes replace repeated long waits. The RTC
+permits a long retry again after one hour on external power or six hours on
+battery or unknown power. A successful draw clears this state. A manual probe
+preserves the next scheduled refresh. A full restart allows a new long test.
 
 An ESP32-S3 held in ROM download mode cannot run the application or receive
 an update. Return the dock to its normal position. On Linux with esptool 5.x,

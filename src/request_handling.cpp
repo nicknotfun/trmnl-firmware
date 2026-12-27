@@ -36,6 +36,9 @@ void applyRetryPolicy(https_request_err_e request_result, bool should_show_error
   if (request_result == HTTPS_DISPLAY_FAILED) {
     DisplayedImage::cover();
     if (stored != 1) preferences.putInt(PREFERENCES_CONNECT_API_RETRY_COUNT, 1);
+    // A manual probe on a known bad panel must not push out the scheduled retry.
+    if (panel_cooling_down() && wakeup_reason != ESP_SLEEP_WAKEUP_TIMER && wakeup_reason != ESP_SLEEP_WAKEUP_UNDEFINED)
+      goToSleepKeepingTimer();
     refreshInterval.applyLocalRetry(panelAttempt);
     panelAttempt = outage::advance(panelAttempt);
     finishDisplayAndSleep();

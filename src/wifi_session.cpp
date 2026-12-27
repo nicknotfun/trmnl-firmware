@@ -4,6 +4,7 @@
 #include <WifiCaptive.h>
 #include <bl.h>
 #include <config.h>
+#include <display.h>
 #include <globals.h>
 #include <messages.h>
 #include <outage_policy.h>
@@ -30,22 +31,35 @@
 
 namespace {
   RadioRelease radios;
-  bool scheduledSession = false;
+  bool releaseAfterTransfer = false;
+
+  bool interactiveSession() {
+    return stay_awake_for_touchbar || special_function_chosen || special_function != SF_NONE;
+  }
+
 #ifdef BOARD_TRMNL_X
   // The routing pointer is cleared on native fallback, even though the C5 is still powered.
   Modem *startedModem = nullptr;
-#endif
 
-  void stopSessionRadios() {
-#ifdef BOARD_TRMNL_X
+  void stopSessionModem() {
+#ifndef TRMNL_X_PANEL_RECOVERY
+    if (!startedModem) return;
+#endif
     if (startedModem) {
       g_modem = nullptr;
       startedModem->endSession();
       startedModem = nullptr;
-      iqs323_task_i2c_lock();
-      modem_power_down();
-      iqs323_task_i2c_unlock();
     }
+    // A reset can leave the expander's C5 enable high even on a native Wi-Fi join.
+    iqs323_task_i2c_lock();
+    modem_power_down();
+    iqs323_task_i2c_unlock();
+  }
+#endif
+
+  void stopSessionRadios() {
+#ifdef BOARD_TRMNL_X
+    stopSessionModem();
 #endif
     if (WiFi.getMode() != WIFI_OFF) {
       MDNS.end();
@@ -55,9 +69,9 @@ namespace {
 } // namespace
 
 void wifiSessionFinishTransfer() {
-  const bool interactive = stay_awake_for_touchbar || special_function_chosen || special_function != SF_NONE;
   const auto &reply = apiDisplayResult.response;
-  radios.finish(scheduledSession, interactive, reply.update_firmware || reply.reset_firmware, stopSessionRadios);
+  const bool firmwarePending = reply.update_firmware || reply.reset_firmware;
+  radios.finish(releaseAfterTransfer, interactiveSession(), firmwarePending, stopSessionRadios);
 }
 #endif
 
@@ -156,7 +170,15 @@ void wifiSessionConnect(bool should_show_error_now) {
 
   if (!WifiCaptivePortal.isPortalNeeded()) {
 #ifdef TRMNL_LOCAL_SERVER
-    scheduledSession = wakeup_reason == ESP_SLEEP_WAKEUP_TIMER && !should_show_error_now;
+    const bool quietTimer = wakeup_reason == ESP_SLEEP_WAKEUP_TIMER && !should_show_error_now;
+#ifdef TRMNL_X_PANEL_RECOVERY
+    // Capture eligibility before setup saves credentials or a reply clears a special action.
+    const bool ordinaryBoot = wakeup_reason == ESP_SLEEP_WAKEUP_UNDEFINED;
+    releaseAfterTransfer = (quietTimer || ordinaryBoot) && !interactiveSession() &&
+                           preferences.isKey(PREFERENCES_API_KEY) && preferences.isKey(PREFERENCES_FRIENDLY_ID);
+#else
+    releaseAfterTransfer = quietTimer;
+#endif
 #endif
     // WiFi saved, connection
     Log.info("%s [%d]: WiFi saved\r\n", __FILE__, __LINE__);
@@ -169,7 +191,7 @@ void wifiSessionConnect(bool should_show_error_now) {
       String ip = String(WiFi.localIP());
 #if defined(BOARD_TRMNL_X) && defined(TRMNL_LOCAL_SERVER)
       // On a C5 join the S3 station is idle. All subsequent transfers use the modem.
-      if (scheduledSession && usesModemNetwork() && !WiFi.mode(WIFI_OFF))
+      if (quietTimer && usesModemNetwork() && !WiFi.mode(WIFI_OFF))
         Log_warn_serial("S3 Wi-Fi still active during C5 transfer");
 #endif
       Log.info("%s [%d]:wifi_connection [DEBUG]: Connected: %s\r\n", __FILE__, __LINE__, ip.c_str());

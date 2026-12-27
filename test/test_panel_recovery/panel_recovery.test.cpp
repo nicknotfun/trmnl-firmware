@@ -263,6 +263,101 @@ void test_timeout_snapshot_distinguishes_rail_fault_and_missing_pmic() {
   TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
 }
 
+struct StartBus {
+  int standbyPins = 0x23;
+  int revision = 0x65;
+  int enabled = 0;
+  int pg = 0;
+  int sequence = 0xe4;
+  int delay = 0x55;
+  bool ignore = false;
+  unsigned writes = 0, reads = 0;
+  bool extendSpacing() {
+    ++writes;
+    if (!ignore) delay = 0xff;
+    return true;
+  }
+  int read(uint8_t addr, uint8_t reg) {
+    ++reads;
+    if (addr == 0x20) return reg == 1 ? standbyPins : 0;
+    switch (reg) {
+    case 1:
+      return enabled;
+    case 9:
+      return sequence;
+    case 10:
+      return delay;
+    case 11:
+      return 0x1e;
+    case 12:
+      return 0xe0;
+    case 15:
+      return pg;
+    case 16:
+      return revision;
+    default:
+      return -1;
+    }
+  }
+  int read16(uint8_t, uint8_t) { return -1; }
+};
+
+void test_standby_only_spaces_known_idle_factory_sequences() {
+  StartBus bus;
+  XPanelRetry check;
+  TEST_ASSERT_TRUE(check.enterStandby(bus));
+  TEST_ASSERT_TRUE(check.spaced);
+  TEST_ASSERT_EQUAL_INT(0xff, bus.delay);
+  TEST_ASSERT_EQUAL_UINT32(1, bus.writes);
+  for (int i = 0; i < 6; ++i) {
+    StartBus other;
+    if (i == 0) other.enabled = 0x80;
+    if (i == 1) other.pg = 0xaa;
+    if (i == 2) other.sequence = 0xe1;
+    if (i == 3) other.revision = -1;
+    if (i == 4) other.delay = 0;
+    if (i == 5) other.standbyPins |= 8;
+    XPanelRetry retry;
+    TEST_ASSERT_EQUAL(i != 5, retry.enterStandby(other));
+    TEST_ASSERT_FALSE(retry.spaced);
+    TEST_ASSERT_EQUAL_UINT32(0, other.writes);
+  }
+  StartBus bad;
+  bad.ignore = true;
+  XPanelRetry failed;
+  TEST_ASSERT_FALSE(failed.enterStandby(bad));
+  TEST_ASSERT_FALSE(failed.spaced);
+}
+
+void test_early_samples_bounded_and_only_with_usb_observer() {
+  StartBus bus;
+  XPanelRetry check;
+  check.sample(bus, 400);
+  TEST_ASSERT_EQUAL_UINT32(0, bus.reads);
+  check.monitor = true;
+  for (unsigned t = 0; t < 1500; ++t) {
+    bus.pg = t < 100 ? 0xaa : 0xa8;
+    check.sample(bus, t);
+  }
+  TEST_ASSERT_EQUAL_UINT32(5, check.samples);
+  TEST_ASSERT_EQUAL_UINT32(6, bus.reads);
+  TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  TEST_ASSERT_EQUAL_INT(0xaa, check.pg[2]);
+  TEST_ASSERT_EQUAL_INT(0xa8, check.pg[3]);
+}
+
+void test_short_probe_has_no_second_start_or_discharge_delay() {
+  FakePanel panel{{Power::Timeout, 2000}};
+  PanelRecovery wake;
+  auto action = Action::Clean;
+  TEST_ASSERT_FALSE(wake.present(panel, action, 0, false));
+  TEST_ASSERT_EQUAL_UINT32(1, panel.limits.size());
+  TEST_ASSERT_EQUAL_UINT32(0, panel.discharges);
+  TEST_ASSERT_EQUAL_UINT32(2000, wake.lastAttemptMs());
+  TEST_ASSERT_EQUAL_UINT32(1, panel.shutdowns);
+  TEST_ASSERT_TRUE(panel.transfers.empty());
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -280,5 +375,8 @@ int main(int, char **) {
   RUN_TEST(test_expander_preserves_battery_pin_and_repairs_missing_inputs_only);
   RUN_TEST(test_no_retry_with_an_unreadable_expander_or_unsafe_controls);
   RUN_TEST(test_timeout_snapshot_distinguishes_rail_fault_and_missing_pmic);
+  RUN_TEST(test_standby_only_spaces_known_idle_factory_sequences);
+  RUN_TEST(test_early_samples_bounded_and_only_with_usb_observer);
+  RUN_TEST(test_short_probe_has_no_second_start_or_discharge_delay);
   return UNITY_END();
 }

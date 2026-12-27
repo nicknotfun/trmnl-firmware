@@ -120,7 +120,7 @@ static uint64_t timerSleepUs([[maybe_unused]] bool keep_timer) {
 #if defined(TRMNL_X_PANEL_RECOVERY) && defined(TRMNL_TOUCH_ALTERNATE_VIEW)
   // A slow overlay can exhaust the power budget before its restore. The
   // next ordinary wake gets a fresh budget and cannot repeat this shortcut.
-  if (alternateView.returning() && panel_failed_this_wake()) return 5ULL * SLEEP_uS_TO_S_FACTOR;
+  if (alternateView.returning() && panel_budget_exhausted()) return 5ULL * SLEEP_uS_TO_S_FACTOR;
 #endif
 #ifdef TRMNL_LOCAL_SERVER
   const uint32_t seconds = refreshInterval.localSleepSeconds(ESP.getEfuseMac());

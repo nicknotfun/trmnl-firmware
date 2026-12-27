@@ -26,7 +26,8 @@ public:
 
   // A partial must become a clean full update after a cold restart. The
   // caller records the action actually completed, and only on success.
-  template <class Panel> bool present(Panel &panel, PartialRefresh::Action &action, uint32_t timeoutMs = 0) {
+  template <class Panel>
+  bool present(Panel &panel, PartialRefresh::Action &action, uint32_t timeoutMs = 0, bool allowLong = true) {
     if (failed()) return false;
     if (action == PartialRefresh::Action::Skip) return true;
     const uint32_t limit = boundedTimeout(timeoutMs);
@@ -37,7 +38,7 @@ public:
 
     const uint32_t start = panel.now();
     Power result = panel.powerOn(trial);
-    if (result == Power::Timeout && !retried && panel.powerOff()) {
+    if (result == Power::Timeout && allowLong && !retried && panel.powerOff()) {
       retried = true;
       const uint32_t elapsed = panel.now() - start;
       if (elapsed < remainingMs && remainingMs - elapsed > dischargeMs) {

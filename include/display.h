@@ -19,10 +19,13 @@
   defined(TRMNL_VERIFIED_PARTIAL_REFRESH)
 #define TRMNL_X_PANEL_RECOVERY
 bool panel_failed_this_wake();
+bool panel_cooling_down();
+bool panel_budget_exhausted();
 // Time spent powering the panel on its last draw, including discharge and retry.
 uint32_t panel_last_attempt_ms();
 #else
 inline bool panel_failed_this_wake() { return false; }
+inline bool panel_cooling_down() { return false; }
 inline uint32_t panel_last_attempt_ms() { return 0; }
 #endif
 

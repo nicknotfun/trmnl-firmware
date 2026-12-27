@@ -26,7 +26,9 @@
 #include <esp_system.h>
 #include <filesystem.h>
 #ifdef TRMNL_X_PANEL_RECOVERY
+#include <esp_rtc_time.h>
 #include <iqs323_task.h>
+#include <panel_cooldown.h>
 #include <panel_recovery.h>
 #include <x_panel_retry.h>
 #endif
@@ -53,8 +55,11 @@ BBEPAPER bbep;
 // Slow X boards reach panel power good in up to ~54 s (60 s staging test, 11-29).
 #ifdef TRMNL_X_PANEL_RECOVERY
 static PanelRecovery panelRecovery;
+static RTC_DATA_ATTR PanelCooldown cooldown{};
 static uint32_t panelTimeoutMs = PanelRecovery::factoryTimeoutMs;
 bool panel_failed_this_wake() { return panelRecovery.failed(); }
+bool panel_cooling_down() { return cooldown.active(); }
+bool panel_budget_exhausted() { return panelRecovery.failure() == PanelRecovery::Fault::Budget; }
 uint32_t panel_last_attempt_ms() { return panelRecovery.lastAttemptMs(); }
 #else
 static const uint32_t POWER_GOOD_TIMEOUT_DEFAULT_MS = 60000;
@@ -653,6 +658,24 @@ static int update_powered_panel(bool skipClear, bool partial, bool clean, bool k
 
 #ifdef TRMNL_X_PANEL_RECOVERY
 struct XPanelBus {
+  int read16(uint8_t address, uint8_t reg) const {
+    delayMicroseconds(100);
+    Wire.beginTransmission(address);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(address, size_t{2}) != 2) return -1;
+    const int lo = Wire.read();
+    const int hi = Wire.read();
+    delayMicroseconds(100);
+    return lo < 0 || hi < 0 ? -1 : lo | (hi << 8);
+  }
+
+  bool extendSpacing() const {
+    Wire.beginTransmission(XPanelRetry::supply);
+    Wire.write(0x0a); // UPSEQ1 only
+    Wire.write(0xff);
+    return Wire.endTransmission() == 0;
+  }
+
   int read(uint8_t address, uint8_t reg) const {
     Wire.beginTransmission(address);
     Wire.write(reg);
@@ -668,10 +691,25 @@ struct XPanelBus {
 
 static XPanelRetry *observedRetry = nullptr;
 
+bool trmnlPanelStandby() {
+  if (!observedRetry) return true;
+  delay(6); // TPS65185 requires at least 1.8 ms after WAKEUP before I2C
+  XPanelBus bus;
+  const bool ready = observedRetry->enterStandby(bus);
+  observedRetry->startedMs = millis();
+  return ready;
+}
+
+void trmnlPanelSample() {
+  if (!observedRetry || !observedRetry->monitor || observedRetry->samples == 5) return;
+  XPanelBus bus;
+  observedRetry->sample(bus, millis() - observedRetry->startedMs);
+}
+
 // Called inside the pinned FastEPD driver's failure branch, before
 // WAKEUP drops and the TPS65185 forgets its fault status.
 void trmnlPanelTimeout(bool registerWait) {
-  if (!observedRetry) return;
+  if (!observedRetry || !observedRetry->monitor) return;
   XPanelBus bus;
   const auto previous = Wire.getTimeOut();
   Wire.setTimeOut(5);
@@ -683,6 +721,7 @@ struct XPanel {
   bool skipClear;
   bool keepOn;
   bool retry = false;
+  uint32_t retryLimit = 0;
   XPanelRetry check{};
 
   uint32_t now() const { return millis(); }
@@ -701,8 +740,16 @@ struct XPanel {
     auto result = PanelRecovery::Power::Error;
     if (check.prepare(bus)) {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
-      if (HWCDC::isPlugged()) observedRetry = &check;
+      check.monitor = HWCDC::isPlugged();
+      if (check.monitor) {
+        check.wifi = WiFi.getMode();
+        check.modem = bus.read(XPanelRetry::expander, 0);
+        check.portDir = bus.read(XPanelRetry::expander, 6);
+        check.before.read(bus);
+      }
 #endif
+      observedRetry = &check;
+      retryLimit = timeoutMs;
       result = startPower(timeoutMs);
       observedRetry = nullptr;
     }
@@ -734,12 +781,14 @@ struct XPanel {
 
 static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool keepOn) {
   if (panelRecovery.failed()) return false;
+  if (cooldown.active()) action = PartialRefresh::Action::Clean;
   if (action == PartialRefresh::Action::Skip) return true;
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
   // Local diagnostics only. Never wait for a terminal or enable verbose logs.
   static bool opened = false;
   if (!opened && HWCDC::isPlugged()) {
     if (!get_verbose_logging()) {
+      Serial.setTxBufferSize(1024);
       Serial.begin(115200);
       Serial.setTxTimeoutMs(2);
     }
@@ -747,7 +796,14 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
   }
 #endif
   XPanel panel{skipClear, keepOn};
-  const bool shown = panelRecovery.present(panel, action, panelTimeoutMs);
+  const bool allowLong = cooldown.allowLong(esp_rtc_get_time_us());
+  const bool shown = panelRecovery.present(panel, action, panelTimeoutMs, allowLong);
+  if (shown) {
+    cooldown.recovered();
+  } else if (panelRecovery.failure() == PanelRecovery::Fault::Timeout && panel.retryLimit >= 50000 &&
+             panel_last_attempt_ms() >= 50000) {
+    cooldown.recordTimeout(esp_rtc_get_time_us(), power().usbStatus() == UsbStatus::CONNECTED);
+  }
   last_panel_power_on_ms = panel_last_attempt_ms();
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
   if (opened && HWCDC::isPlugged()) {
@@ -774,6 +830,11 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
       const auto &d = panel.check;
       Serial.printf("TRMNL retry=%s dir=%d latch=%d repaired=%d pins=%d pg=%d int1=%d int2=%d\r\n", d.stage,
                     d.direction, d.outputs, d.repaired, d.pins, d.good, d.int1, d.int2);
+      Serial.printf("TRMNL start=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n", d.revision, d.standby, d.order, d.spacing,
+                    d.down, d.downDelay, d.standbyPins, d.polarity, d.spaced, d.active);
+      Serial.printf("TRMNL trace=%d,%d,%d,%d,%d\r\n", d.pg[0], d.pg[1], d.pg[2], d.pg[3], d.pg[4]);
+      Serial.printf("TRMNL load=%d,%d,%d,%d,%d,%d,%d\r\n", d.wifi, d.modem, d.portDir, d.before.millivolts,
+                    d.before.milliamps, d.loaded.millivolts, d.loaded.milliamps);
     }
   }
 #endif

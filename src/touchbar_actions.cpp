@@ -311,7 +311,7 @@ void process_iqs323_data(void) {
   touchbar_resolution_t resolved = touchbar_resolve_intent();
 #ifdef TRMNL_LOCAL_SERVER
   // A bare RDY interrupt with no tap should not cover an existing frame or reschedule the next poll.
-  if (resolved.intent == touchbar_intent_t::NONE && DisplayedImage::exists()) {
+  if (resolved.intent == touchbar_intent_t::NONE && (DisplayedImage::exists() || panel_cooling_down())) {
     goToSleepKeepingTimer(); // returns if the scheduled refresh is already due
     return;
   }
