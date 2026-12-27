@@ -658,6 +658,20 @@ static int update_powered_panel(bool skipClear, bool partial, bool clean, bool k
 
 #ifdef TRMNL_X_PANEL_RECOVERY
 struct XPanelBus {
+  void waitMs(uint32_t ms) const { delay(ms); }
+
+  int probeSupply() const {
+    Wire.beginTransmission(XPanelRetry::supply);
+    return Wire.endTransmission();
+  }
+
+  int requestStandby(uint8_t enabled) const {
+    Wire.beginTransmission(XPanelRetry::supply);
+    Wire.write(1); // ENABLE. Only set the STANDBY transition bit.
+    Wire.write(uint8_t(enabled | 0x40));
+    return Wire.endTransmission();
+  }
+
   int read16(uint8_t address, uint8_t reg) const {
     delayMicroseconds(100);
     Wire.beginTransmission(address);
@@ -692,12 +706,20 @@ struct XPanelBus {
 static XPanelRetry *observedRetry = nullptr;
 
 bool trmnlPanelStandby() {
-  if (!observedRetry) return true;
-  delay(6); // TPS65185 requires at least 1.8 ms after WAKEUP before I2C
+  if (!observedRetry || !observedRetry->guarded) return true;
+  delay(4); // TPS65185 requires at least 1.8 ms after WAKEUP before I2C
   XPanelBus bus;
-  const bool ready = observedRetry->enterStandby(bus);
+  const bool ready = observedRetry->enterStandby(bus, observedRetry->cold);
   observedRetry->startedMs = millis();
   return ready;
+}
+
+// FastEPD calls this with PWRUP, VCOM_CTRL, OE and GMOD low, before
+// dropping WAKEUP. The observation window ends before a successful draw.
+void trmnlPanelDischarge() {
+  if (!observedRetry) return;
+  XPanelBus bus;
+  observedRetry->off.discharge(bus, observedRetry->requestAllowed);
 }
 
 void trmnlPanelSample() {
@@ -720,9 +742,11 @@ void trmnlPanelTimeout(bool registerWait) {
 struct XPanel {
   bool skipClear;
   bool keepOn;
+  bool allowLong;
   bool retry = false;
   uint32_t retryLimit = 0;
-  XPanelRetry check{};
+  XPanelRetry first{}, second{};
+  XPanelRetry::Shutdown initial{};
 
   uint32_t now() const { return millis(); }
   void wait(uint32_t ms) {
@@ -732,26 +756,40 @@ struct XPanel {
   bool powerOff() const { return bbep.einkPower(0) == BBEP_SUCCESS; }
 
   PanelRecovery::Power powerOn(uint32_t timeoutMs) {
-    if (!retry) return startPower(timeoutMs);
-    // Only the retry pauses touch processing. Keep the lock across both
-    // FastEPD power-good checks, including the driver's shutdown on failure.
+    // Keep the bus exclusive across the driver's two power checks and
+    // shutdown on failure. Touch can resume before pixel transfer.
     if (!iqs323_task_try_exclusive(250)) return PanelRecovery::Power::Error;
     XPanelBus bus;
+    XPanelRetry &check = retry ? second : first;
+    check.cold = retry;
+    check.requestAllowed = allowLong && (!retry || first.off.requested < 0);
     auto result = PanelRecovery::Power::Error;
-    if (check.prepare(bus)) {
+    if (!retry || check.prepare(bus)) {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
       check.monitor = HWCDC::isPlugged();
       if (check.monitor) {
+        if (!retry) initial.observeSleep(bus);
         check.wifi = WiFi.getMode();
         check.modem = bus.read(XPanelRetry::expander, 0);
         check.portDir = bus.read(XPanelRetry::expander, 6);
         check.before.read(bus);
       }
 #endif
+      check.guarded = retry || cooldown.active() || check.monitor;
+      if (retry) {
+        first.off.observeSleep(bus);
+        retryLimit = timeoutMs;
+      }
       observedRetry = &check;
-      retryLimit = timeoutMs;
       result = startPower(timeoutMs);
       observedRetry = nullptr;
+      // Refusing to start on energized rails is recoverable only after
+      // the shutdown sequence and an independently verified idle state.
+      if (check.retained) result = PanelRecovery::Power::Timeout;
+      if (check.monitor && result != PanelRecovery::Power::Ready && result != PanelRecovery::Power::Budget) {
+        delay(260);
+        check.off.observeSleep(bus);
+      }
     }
     iqs323_task_release_exclusive();
     return result;
@@ -795,13 +833,14 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
     opened = true;
   }
 #endif
-  XPanel panel{skipClear, keepOn};
   const bool allowLong = cooldown.allowLong(esp_rtc_get_time_us());
+  XPanel panel{skipClear, keepOn, allowLong};
   const bool shown = panelRecovery.present(panel, action, panelTimeoutMs, allowLong);
   if (shown) {
     cooldown.recovered();
-  } else if (panelRecovery.failure() == PanelRecovery::Fault::Timeout && panel.retryLimit >= 50000 &&
-             panel_last_attempt_ms() >= 50000) {
+  } else if (panel.second.retained || (panel.first.retained && !panel.retry) ||
+             (panelRecovery.failure() == PanelRecovery::Fault::Timeout && panel.retryLimit >= 50000 &&
+              panel_last_attempt_ms() >= 50000)) {
     cooldown.recordTimeout(esp_rtc_get_time_us(), power().usbStatus() == UsbStatus::CONNECTED);
   }
   last_panel_power_on_ms = panel_last_attempt_ms();
@@ -826,8 +865,17 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
       break;
     }
     Serial.printf("TRMNL panel=%s startup_ms=%" PRIu32 "\r\n", result, panel_last_attempt_ms());
-    if (panel.retry) {
-      const auto &d = panel.check;
+    if (panel.retry || !shown) {
+      const auto &d = panel.retry ? panel.second : panel.first;
+      const auto &i = panel.initial;
+      Serial.printf("TRMNL pre=%d,%d,%d,%d,%d,%d,%d,%d\r\n", i.asleepPins, i.probe, i.sleepEnable, i.sleepGood,
+                    panel.first.standby, panel.first.standbyGood, panel.second.standby, panel.second.standbyGood);
+      auto logOff = [](const char *phase, const XPanelRetry::Shutdown &s) {
+        Serial.printf("TRMNL %s=%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n", phase, s.enabled, s.pg, s.requested, s.finalEnable,
+                      s.finalGood, s.asleepPins, s.probe, s.sleepEnable, s.sleepGood);
+      };
+      logOff("off", panel.first.off);
+      if (panel.retry) logOff("end", panel.second.off);
       Serial.printf("TRMNL retry=%s dir=%d latch=%d repaired=%d pins=%d pg=%d int1=%d int2=%d\r\n", d.stage,
                     d.direction, d.outputs, d.repaired, d.pins, d.good, d.int1, d.int2);
       Serial.printf("TRMNL start=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n", d.revision, d.standby, d.order, d.spacing,

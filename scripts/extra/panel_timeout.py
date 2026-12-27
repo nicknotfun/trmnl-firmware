@@ -1,4 +1,4 @@
-"""Provide standby, sampling and timeout callbacks for the verified X.
+"""Provide standby, sampling, timeout and discharge callbacks for the verified X.
 
 The pinned driver has no pre-shutdown callback. Compile a build-local copy.
 Keep the library, pin order, voltage settings and both power checks intact.
@@ -29,6 +29,12 @@ def instrument(src):
     first = first.replace(pin_wait, pin_wait + b"""
             extern void trmnlPanelSample();
             trmnlPanelSample();""")
+    sleep = b"        bbepPCA9535DigitalWrite(13, 0); // WAKEUP off"
+    if last.count(sleep) != 1:
+        raise ValueError("Unrecognized X shutdown sequence")
+    last = last.replace(sleep, b"""        extern void trmnlPanelDischarge();
+        trmnlPanelDischarge();
+""" + sleep)
     hook = b"            extern void trmnlPanelTimeout(bool);\n            trmnlPanelTimeout("
     return (text[:start] + first + hook + b"false);\n" + trigger +
             middle + hook + b"true);\n" + trigger + last + text[end:])

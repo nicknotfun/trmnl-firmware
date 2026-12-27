@@ -14,12 +14,63 @@ struct XPanelRetry {
   const char *stage = "bus";
   bool repaired = false;
   bool monitor = false, spaced = false;
+  bool cold = false, guarded = false, retained = false, requestAllowed = false;
+  int standbyGood = -1;
   int revision = -1, standby = -1, order = -1, spacing = -1, down = -1, downDelay = -1, active = -1;
   int standbyPins = -1, modem = -1, portDir = -1, polarity = -1, wifi = -1;
   int pg[5] = {-1, -1, -1, -1, -1};
   unsigned samples = 0;
   uint32_t startedMs = 0;
   XSupplySample before, loaded;
+
+  static bool known(int id) { return id == 0x45 || id == 0x55 || id == 0x65 || id == 0x66; }
+  static bool idle(int enabled, int pg) { return (enabled == 0 || enabled == 0x20) && pg == 0; }
+
+  // TCA9535 output latches alone cannot confirm the level at the pins.
+  template <class Bus> static bool controlsMatch(Bus &bus, int expected) {
+    const int config = bus.read(expander, 7);
+    const int latch = bus.read(expander, 3);
+    const int level = bus.read(expander, 1);
+    return config >= 0 && (config & (controls | inputs)) == inputs && latch >= 0 && (latch & controls) == expected &&
+           level >= 0 && (level & (controls | 0x40)) == expected && bus.read(expander, 5) == 0;
+  }
+
+  struct Shutdown {
+    int enabled = -1, pg = -1, requested = -1, finalEnable = -1, finalGood = -1;
+    int asleepPins = -1, probe = -1, sleepEnable = -1, sleepGood = -1;
+
+    // Called on failure only, after the driver's falling PWRUP edge.
+    // Keep WAKEUP high through the normal discharge. If a sequencer
+    // stalled, request the documented global standby transition once.
+    template <class Bus> void discharge(Bus &bus, bool allowRequest) {
+      if (requested >= 0) return;
+      bus.waitMs(260);
+      if (!controlsMatch(bus, 0x20) || !known(bus.read(supply, 0x10))) return;
+      enabled = finalEnable = bus.read(supply, 1);
+      pg = finalGood = bus.read(supply, 0x0f);
+      if (!allowRequest || idle(enabled, pg) || pg < 0 || enabled <= 0 || (enabled & 0xc0)) return;
+      // TPS65185 §8.3.1 and §8.6.2. Don't replay a stale ENABLE or
+      // change individual rail enables, even if a transaction failed.
+      if (!controlsMatch(bus, 0x20) || bus.read(supply, 1) != enabled) return;
+      requested = bus.requestStandby(static_cast<uint8_t>(enabled));
+      bus.waitMs(260);
+      finalEnable = bus.read(supply, 1);
+      finalGood = bus.read(supply, 0x0f);
+    }
+
+    // An address ACK with WAKEUP low is unexpected. A NACK alone
+    // never authorizes a retry. Check ENABLE and PG again on wake.
+    template <class Bus> void observeSleep(Bus &bus) {
+      asleepPins = bus.read(expander, 1);
+      if (asleepPins < 0 || (asleepPins & controls) || !controlsMatch(bus, 0)) return;
+      probe = bus.probeSupply();
+      if (probe == 0 && known(bus.read(supply, 0x10))) {
+        sleepEnable = bus.read(supply, 1);
+        sleepGood = bus.read(supply, 0x0f);
+      }
+    }
+  };
+  Shutdown off;
 
   template <class Bus> bool prepare(Bus &bus) {
     direction = bus.read(expander, 7);
@@ -39,23 +90,30 @@ struct XPanelRetry {
     return true;
   }
 
-  // Called only on the cold retry, once WAKEUP is high but before PWRUP.
+  // Called on a guarded start, once WAKEUP is high but before PWRUP.
   // TPS65185 datasheet sections 8.4 and 8.6.11. Leave sequence order,
   // VCOM, voltage, down delays and nonvolatile storage untouched.
-  template <class Bus> bool enterStandby(Bus &bus) {
+  template <class Bus> bool enterStandby(Bus &bus, bool allowSpacing = true) {
     stage = "standby";
+    standby = bus.read(supply, 1);
+    standbyGood = bus.read(supply, 0x0f);
     standbyPins = bus.read(expander, 1);
     polarity = bus.read(expander, 5);
-    if (standbyPins < 0 || (standbyPins & controls) != 0x23 || polarity != 0) return false;
+    if (standbyPins < 0 || (standbyPins & controls) != 0x23 || polarity != 0 || !controlsMatch(bus, 0x23)) return false;
     revision = bus.read(supply, 0x10);
-    standby = bus.read(supply, 1);
+    if (revision < 0 || standby < 0 || standbyGood < 0) return false;
+    if (!idle(standby, standbyGood)) {
+      retained = true;
+      stage = "retained";
+      return false;
+    }
+    if (!allowSpacing) return true;
     order = bus.read(supply, 9);
     spacing = bus.read(supply, 10);
     down = bus.read(supply, 11);
     downDelay = bus.read(supply, 12);
-    const bool known = revision == 0x45 || revision == 0x55 || revision == 0x65 || revision == 0x66;
-    if (known && standby == 0 && order == 0xe4 && spacing == 0x55 && down == 0x1e && downDelay == 0xe0 &&
-        bus.read(supply, 0x0f) == 0) {
+    if (bus.read(supply, 1) != standby || bus.read(supply, 0x0f) != 0 || !controlsMatch(bus, 0x23)) return false;
+    if (known(revision) && standby == 0 && order == 0xe4 && spacing == 0x55 && down == 0x1e && downDelay == 0xe0) {
       // Spread the four inrush events from 6 to 12 ms apart for this
       // attempt only. SLEEP resets the volatile UPSEQ1 register.
       stage = "spacing";
