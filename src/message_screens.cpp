@@ -455,8 +455,9 @@ static bool present_status_message([[maybe_unused]] MSG message) {
 #else
   Serial.println("FastEPD full update");
 #ifdef TRMNL_X_PANEL_RECOVERY
-  // E-ink retains the update notice throughout the download without panel power.
-  const bool keepOn = message != FW_UPDATE;
+  // Static messages need no holding power. In particular, the OTA
+  // success message must finish power-down before ESP.restart().
+  const bool keepOn = false;
 #else
   const bool keepOn = true;
 #endif

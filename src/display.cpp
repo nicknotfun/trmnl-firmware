@@ -30,6 +30,7 @@
 #include <iqs323_task.h>
 #include <panel_cooldown.h>
 #include <panel_recovery.h>
+#include <x_panel_pins.h>
 #include <x_panel_retry.h>
 #endif
 #include <partial_refresh.h>
@@ -660,6 +661,14 @@ static int update_powered_panel(bool skipClear, bool partial, bool clean, bool k
 struct XPanelBus {
   void waitMs(uint32_t ms) const { delay(ms); }
 
+  bool writeExpander(uint8_t reg, uint8_t value) const {
+    if (reg != XPanelPins::outputs && reg != XPanelPins::config) return false;
+    Wire.beginTransmission(XPanelPins::address);
+    Wire.write(reg);
+    Wire.write(value);
+    return Wire.endTransmission() == 0;
+  }
+
   int probeSupply() const {
     Wire.beginTransmission(XPanelRetry::supply);
     return Wire.endTransmission();
@@ -704,7 +713,27 @@ struct XPanelBus {
 };
 
 static XPanelRetry *observedRetry = nullptr;
+static XPanelRetry::Shutdown *normalShutdown = nullptr;
+static RTC_DATA_ATTR bool panelCycleOpen = false;
+static bool dischargeConfirmed = false;
 static uint32_t lastPanelDropMs = 0;
+
+bool trmnlPanelInitPins(uint8_t &latch, uint8_t &direction) {
+  XPanelBus bus;
+  if (XPanelPins::initialize(bus, latch, direction)) return true;
+  delay(200);
+  return XPanelPins::initialize(bus, latch, direction);
+}
+
+bool trmnlPanelReadyPin() {
+  XPanelBus bus;
+  return XPanelRetry::readyPin(bus);
+}
+
+bool trmnlPanelReadyRegister() {
+  XPanelBus bus;
+  return XPanelRetry::readyRegister(bus);
+}
 
 bool trmnlPanelPrepare() {
   // A rapid second draw in the same wake must not interrupt discharge.
@@ -714,13 +743,21 @@ bool trmnlPanelPrepare() {
     if (elapsed < 260) delay(260 - elapsed);
     lastPanelDropMs = 0;
   }
-  if (!observedRetry || !observedRetry->guarded) return true;
   XPanelBus bus;
-  return observedRetry->beforeWake(bus);
+  if (observedRetry && !observedRetry->prepareStart(bus, panelCycleOpen || cooldown.active())) return false;
+  // If a watchdog enters deep sleep in the middle of a transfer, the
+  // next wake must inspect the supply before attempting another draw.
+  panelCycleOpen = true;
+  dischargeConfirmed = false;
+  return true;
 }
 
 bool trmnlPanelStandby() {
-  if (!observedRetry || !observedRetry->guarded) return true;
+  if (!observedRetry) return true;
+  if (!observedRetry->guarded) {
+    observedRetry->startedMs = millis();
+    return true;
+  }
   delay(4); // TPS65185 requires at least 1.8 ms after WAKEUP before I2C
   XPanelBus bus;
   const bool ready = observedRetry->enterStandby(bus, observedRetry->cold);
@@ -729,13 +766,25 @@ bool trmnlPanelStandby() {
 }
 
 // FastEPD calls this with PWRUP, VCOM_CTRL, OE and GMOD low, before
-// dropping WAKEUP. The observation window ends before a successful draw.
+// dropping WAKEUP. Keep it high until the down strobes and discharge finish.
 void trmnlPanelDischarge() {
+  XPanelBus bus;
   if (observedRetry) {
-    XPanelBus bus;
     observedRetry->off.discharge(bus, observedRetry->requestAllowed);
+    dischargeConfirmed = XPanelRetry::idle(observedRetry->off.finalEnable, observedRetry->off.finalGood);
+  } else if (normalShutdown) {
+    dischargeConfirmed = normalShutdown->settle(bus);
+  } else {
+    // A keep-on sequence may be released outside a managed transfer.
+    delay(200);
   }
+}
+
+void trmnlPanelAsleep() {
   lastPanelDropMs = millis();
+  if (!normalShutdown && !observedRetry) return;
+  XPanelBus bus;
+  if (dischargeConfirmed && XPanelRetry::controlsMatch(bus, 0)) panelCycleOpen = false;
 }
 
 void trmnlPanelSample() {
@@ -761,8 +810,10 @@ struct XPanel {
   bool allowLong;
   bool retry = false;
   bool external = false;
+  bool exclusive = false;
   uint32_t retryLimit = 0, retryElapsed = 0;
   XPanelRetry first{}, second{};
+  XPanelRetry::Shutdown completed{};
 
   uint32_t now() const { return millis(); }
   void wait(uint32_t ms) {
@@ -772,9 +823,9 @@ struct XPanel {
   bool powerOff() const { return bbep.einkPower(0) == BBEP_SUCCESS; }
 
   PanelRecovery::Power powerOn(uint32_t timeoutMs) {
-    // Keep the bus exclusive across the driver's two power checks and
-    // shutdown on failure. Touch can resume before pixel transfer.
-    if (!iqs323_task_try_exclusive(250)) return PanelRecovery::Power::Error;
+    // Do not let a touch transfer interrupt a whole-bank power write.
+    if (!exclusive) exclusive = iqs323_task_try_exclusive(250);
+    if (!exclusive) return PanelRecovery::Power::Error;
     XPanelBus bus;
     XPanelRetry &check = retry ? second : first;
     check.cold = retry;
@@ -788,10 +839,6 @@ struct XPanel {
       check.before.read(bus);
     }
 #endif
-    // A normal reboot (including the first frame after OTA) must use the
-    // same startup sequence as a healthy timer wake. A sleeping supply
-    // need not respond to I2C. Keep diagnostics on the fault/USB paths.
-    check.guarded = retry || cooldown.active() || check.monitor;
     observedRetry = &check;
     auto result = startPower(timeoutMs);
     observedRetry = nullptr;
@@ -805,7 +852,6 @@ struct XPanel {
         check.off.observeSleep(bus);
       }
     }
-    iqs323_task_release_exclusive();
     return result;
   }
 
@@ -826,10 +872,13 @@ struct XPanel {
     return rc == BBEP_ERROR_TIMED_OUT ? PanelRecovery::Power::Timeout : PanelRecovery::Power::Error;
   }
 
-  bool update(PartialRefresh::Action action) const {
+  bool update(PartialRefresh::Action action) {
     using PartialRefresh::Action;
     const bool clean = action == Action::Clean;
+    normalShutdown = &completed;
     const int rc = update_powered_panel(skipClear && !clean, action == Action::Partial, clean, keepOn);
+    if (rc != BBEP_SUCCESS) powerOff();
+    normalShutdown = nullptr;
     if (rc != BBEP_SUCCESS) Log_error("FastEPD update failed: %d", rc);
     return rc == BBEP_SUCCESS;
   }
@@ -837,7 +886,7 @@ struct XPanel {
 
 static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool keepOn) {
   if (panelRecovery.failed()) return false;
-  if (cooldown.active()) action = PartialRefresh::Action::Clean;
+  if (cooldown.active() || panelCycleOpen) action = PartialRefresh::Action::Clean;
   if (action == PartialRefresh::Action::Skip) return true;
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
   // Local diagnostics only. Never wait for a terminal or enable verbose logs.
@@ -854,6 +903,7 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
   const bool allowLong = cooldown.allowLong(esp_rtc_get_time_us());
   XPanel panel{skipClear, keepOn, allowLong};
   const bool shown = panelRecovery.present(panel, action, panelTimeoutMs, allowLong);
+  if (panel.exclusive) iqs323_task_release_exclusive();
   if (shown) {
     cooldown.recovered();
   } else if (panel.second.retained || (panel.first.retained && !panel.retry) ||
@@ -890,6 +940,10 @@ static bool present_x_frame(PartialRefresh::Action &action, bool skipClear, bool
       break;
     }
     Serial.printf("TRMNL panel=%s startup_ms=%" PRIu32 "\r\n", result, panel_last_attempt_ms());
+    if (shown && !keepOn) {
+      Serial.printf("TRMNL down=%d,%d,%d,%d\r\n", panel.first.initial.asleepPins, panel.completed.finalEnable,
+                    panel.completed.finalGood, panelCycleOpen);
+    }
     if (previous.valid) {
       Serial.printf("TRMNL prior=%d,%d,%d,%d,%d,%" PRIu32 "\r\n", previous.shown, previous.external,
                     previous.enabled, previous.pg, previous.passive, previous.duration);

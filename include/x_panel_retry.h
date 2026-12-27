@@ -40,15 +40,41 @@ struct XPanelRetry {
     const int config = bus.read(expander, 7);
     const int latch = bus.read(expander, 3);
     const int level = bus.read(expander, 1);
+    // PWR_GOOD is open drain. Its pullup can read HIGH while the supply
+    // is asleep. It is meaningful only after WAKEUP is asserted.
+    const int mask = expected == 0 ? controls : controls | 0x40;
     return config >= 0 && (config & (controls | inputs)) == inputs && latch >= 0 && (latch & controls) == expected &&
-           level >= 0 && (level & (controls | 0x40)) == expected && bus.read(expander, 5) == 0;
+           level >= 0 && (level & mask) == expected && bus.read(expander, 5) == 0;
+  }
+
+  // FastEPD's unchecked byte read can leave its destination undefined
+  // on a NACK. Neither an error nor a high pin in sleep means power-good.
+  template <class Bus> static bool readyPin(Bus &bus) {
+    const int pins = bus.read(expander, 1);
+    return pins >= 0 && (pins & (controls | 0x40)) == (controls | 0x40);
+  }
+
+  template <class Bus> static bool readyRegister(Bus &bus) {
+    const int pg = bus.read(supply, 0x0f);
+    return pg >= 0 && (pg & 0xfa) == 0xfa;
   }
 
   struct Shutdown {
     int enabled = -1, pg = -1, requested = -1, finalEnable = -1, finalGood = -1;
     int asleepPins = -1, probe = -1, sleepEnable = -1, sleepGood = -1;
 
-    // Called on failure only, after the driver's falling PWRUP edge.
+    // A completed transfer has its own quiet interval and readback.
+    // Default down strobes take 81 ms plus up to 100 ms for discharge.
+    // Never issue a supply command in the successful draw path.
+    template <class Bus> bool settle(Bus &bus) {
+      bus.waitMs(200);
+      if (!controlsMatch(bus, 0x20)) return false;
+      finalEnable = bus.read(supply, 1);
+      finalGood = bus.read(supply, 0x0f);
+      return idle(finalEnable, finalGood);
+    }
+
+    // On startup failure, after the driver's falling PWRUP edge.
     // Keep WAKEUP high through the normal discharge. If a sequencer
     // stalled, request the documented global standby transition once.
     template <class Bus> void discharge(Bus &bus, bool allowRequest) {
@@ -81,6 +107,18 @@ struct XPanelRetry {
     }
   };
   Shutdown initial, off;
+
+  // Merely opening a USB serial connection must not change how a
+  // healthy panel starts. Only a confirmed stalled supply, a previous
+  // incomplete shutdown or a cold retry requires extra checks.
+  template <class Bus> bool prepareStart(Bus &bus, bool previousFault) {
+    guarded = cold || previousFault;
+    if (!guarded && monitor) {
+      initial.observeSleep(bus);
+      guarded = initial.sleepEnable >= 0 && initial.sleepGood >= 0 && !idle(initial.sleepEnable, initial.sleepGood);
+    }
+    return !guarded || beforeWake(bus);
+  }
 
   // Don't pulse any panel controls when the regulator is still busy
   // shutting down. A reset processor can encounter the same condition.

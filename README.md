@@ -466,9 +466,10 @@ On an attached USB data connection, look for a line such as
 device identifier or image data. It leaves verbose logging and uploads off.
 The USB port normally disappears during deep sleep.
 
-During panel power-up, the panel has exclusive use of the shared touch controller
-bus. With the panel controls low, the firmware can restore the two status
-pins to inputs and verify the result. A second USB line reports the retry
+During a managed draw, the panel has exclusive use of the shared touch
+controller bus until the driver finishes shutdown. Initialization checks
+the control latches before enabling outputs, preserves the battery pin and
+keeps the two status pins as inputs. A second USB line reports the retry
 stage and decimal register readings. A value of `-1` means unavailable.
 For a timeout, `pin` means the power-good input stayed low and `register`
 means the supply status check timed out. `retained` means the controller
@@ -476,14 +477,22 @@ reported active supplies in standby. `pending` means the firmware left
 the panel controls low. No diagnostic reading authorizes a refresh.
 
 The verified profile instruments a build-local copy of the pinned FastEPD
-driver. Guarded starts include USB monitoring, cooldown and cold retries.
-Healthy restarts use the same startup sequence as timer wakes. Guarded
+driver. Guarded starts include incomplete shutdowns, cooldown and cold retries.
+A healthy USB-connected display uses the normal startup sequence. A high
+open-drain status pin during sleep is not proof of readiness or a fault.
+Both power-good waits require successful I²C reads after power-up. Guarded
 starts check the control pins before waking the supply and verify
 standby before raising PWRUP. On a cold retry with a known TPS65185 in
 standby, factory defaults and inactive supplies, the firmware temporarily
 spaces startup steps 12 ms apart. SLEEP resets this timing. The sequence order,
 voltage settings and both power-good checks are unchanged. Review
 `scripts/extra/panel_timeout.py` when changing the FastEPD revision.
+
+After a successful transfer, the driver holds WAKEUP high for 200 ms after
+the other controls fall to allow discharge. Static messages, including OTA
+success, finish this sequence before returning. The USB `down` line reports
+initial pin levels, final ENABLE and PG in standby, and whether the next
+wake must recheck an incomplete shutdown. Skipped images do not pay this delay.
 
 After a failed start, the driver keeps WAKEUP high for 260 ms after the
 other controls drop. If a known controller still shows enabled rails, a

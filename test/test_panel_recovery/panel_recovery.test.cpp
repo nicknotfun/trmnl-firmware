@@ -277,12 +277,13 @@ struct StartBus {
   int secondEnable = -2, secondLatch = -2;
   int requestResult = 0, probeResult = 2, requestedEnable = -1;
   unsigned enableReads = 0, latchReads = 0, waits = 0, probes = 0, supplyReads = 0;
+  uint32_t expectedWaitMs = 260;
   void releaseInputs() {
     ++writes;
     if (!ignore) direction |= 0xc0;
   }
   void waitMs(uint32_t ms) {
-    TEST_ASSERT_EQUAL_UINT32(260, ms);
+    TEST_ASSERT_EQUAL_UINT32(expectedWaitMs, ms);
     ++waits;
   }
   int probeSupply() {
@@ -605,7 +606,7 @@ void test_before_wake_requires_idle_ack_or_address_nack_and_valid_controls() {
     if (i == 1) bus.enabled = -1;
     if (i == 2) bus.pg = -1;
     if (i == 3) bus.latch = 0x20;
-    if (i == 4) bus.standbyPins = 0x40;
+    if (i == 4) bus.standbyPins = 0x48; // PWRUP remains asserted
     XPanelRetry check;
     check.requestAllowed = true;
     TEST_ASSERT_FALSE(check.beforeWake(bus));
@@ -625,6 +626,120 @@ void test_first_guarded_wake_can_repair_inputs_and_must_verify_them() {
     TEST_ASSERT_EQUAL_INT(4, bus.latch);
     TEST_ASSERT_EQUAL_UINT32(1, bus.writes);
     TEST_ASSERT_EQUAL_UINT32(ignored ? 0 : 1, bus.probes);
+  }
+}
+
+void test_sleep_pullup_and_nack_on_healthy_usb_do_not_change_normal_startup() {
+  for (bool monitor : {false, true}) {
+    for (int start = 0; start < 3; ++start) {
+      StartBus bus;
+      bus.standbyPins = 0xc0; // Both open-drain inputs high on the sleeping X.
+      bus.latch = 0;
+      bus.probeResult = 2;
+      TEST_ASSERT_TRUE(XPanelRetry::externalPower(bus));
+      XPanelRetry check;
+      check.monitor = monitor;
+      check.cold = start == 1;
+      TEST_ASSERT_TRUE(check.prepareStart(bus, start == 2));
+      TEST_ASSERT_EQUAL(start != 0, check.guarded);
+      TEST_ASSERT_FALSE(check.passive);
+      TEST_ASSERT_FALSE(check.repaired);
+      TEST_ASSERT_EQUAL_UINT32(monitor || start ? 1 : 0, bus.probes);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.supplyReads);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+      TEST_ASSERT_FALSE(XPanelRetry::readyPin(bus));
+    }
+  }
+}
+
+void test_monitor_only_guards_a_confirmed_stalled_supply() {
+  for (int i = 0; i < 5; ++i) {
+    StartBus bus;
+    bus.latch = 0;
+    bus.standbyPins = 0xc0;
+    bus.probeResult = i == 0 ? -1 : 0;
+    if (i == 1) bus.revision = -1;
+    if (i == 2) bus.enabled = -1;
+    if (i == 3) bus.pg = -1;
+    if (i == 4) bus.enabled = 0x20;
+    XPanelRetry check;
+    check.monitor = true;
+    TEST_ASSERT_TRUE(check.prepareStart(bus, false));
+    TEST_ASSERT_FALSE(check.guarded);
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  }
+  for (int enabled : {0x62, 0x63}) {
+    for (int start = 0; start < 3; ++start) {
+      StartBus bus;
+      bus.latch = 0;
+      bus.standbyPins = 0x80;
+      bus.probeResult = 0;
+      bus.enabled = enabled;
+      bus.pg = enabled == 0x62 ? 0xa8 : 0xaa;
+      XPanelRetry check;
+      check.monitor = start == 0;
+      check.cold = start == 1;
+      check.requestAllowed = true;
+      TEST_ASSERT_FALSE(check.prepareStart(bus, start == 2));
+      TEST_ASSERT_TRUE(check.guarded);
+      TEST_ASSERT_TRUE(check.passive);
+      TEST_ASSERT_TRUE(check.retained);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+      TEST_ASSERT_EQUAL_UINT32(0, bus.waits);
+    }
+  }
+}
+
+void test_any_partial_power_good_readback_guards_an_otherwise_idle_start() {
+  for (int bit = 1; bit <= 0x80; bit <<= 1) {
+    StartBus bus;
+    bus.latch = bus.standbyPins = 0;
+    bus.probeResult = 0;
+    bus.pg = bit;
+    XPanelRetry check;
+    check.monitor = true;
+    TEST_ASSERT_FALSE(check.prepareStart(bus, false));
+    TEST_ASSERT_TRUE(check.guarded);
+    TEST_ASSERT_TRUE(check.passive);
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+  }
+}
+
+void test_ready_checks_fail_closed_on_i2c_errors_or_missing_controls_and_rails() {
+  StartBus bus;
+  bus.standbyPins = bus.pg = -1;
+  TEST_ASSERT_FALSE(XPanelRetry::readyPin(bus));
+  TEST_ASSERT_FALSE(XPanelRetry::readyRegister(bus));
+  for (int value = 0; value <= 255; ++value) {
+    bus.standbyPins = bus.pg = value;
+    const bool powered = value == 0x7b || value == 0x7f || value == 0xfb || value == 0xff;
+    const bool allRails = value == 0xfa || value == 0xfb || value == 0xfe || value == 0xff;
+    TEST_ASSERT_EQUAL(powered, XPanelRetry::readyPin(bus));
+    TEST_ASSERT_EQUAL(allRails, XPanelRetry::readyRegister(bus));
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+}
+
+void test_completed_draw_waits_200_ms_and_only_observes_shutdown() {
+  for (int i = 0; i < 9; ++i) {
+    StartBus bus;
+    bus.expectedWaitMs = 200;
+    bus.latch = bus.standbyPins = 0x20;
+    if (i == 1) bus.enabled = 0x20;
+    if (i == 2) bus.enabled = 0x62;
+    if (i == 3) bus.pg = 0xaa;
+    if (i == 4) bus.enabled = -1;
+    if (i == 5) bus.pg = -1;
+    if (i == 6) bus.latch |= 8;
+    if (i == 7) bus.standbyPins |= 0x40; // PWRGOOD still high with WAKEUP asserted
+    if (i == 8) bus.direction = -1;
+    XPanelRetry::Shutdown off;
+    TEST_ASSERT_EQUAL(i < 2, off.settle(bus));
+    TEST_ASSERT_EQUAL_UINT32(1, bus.waits);
+    TEST_ASSERT_EQUAL_UINT32(0, bus.writes);
+    TEST_ASSERT_EQUAL_INT(-1, off.requested);
+    TEST_ASSERT_EQUAL_INT(i < 6 ? bus.enabled : -1, off.finalEnable);
+    TEST_ASSERT_EQUAL_INT(i < 6 ? bus.pg : -1, off.finalGood);
   }
 }
 
@@ -686,6 +801,11 @@ int main(int, char **) {
   RUN_TEST(test_retained_rails_can_only_enter_controlled_shutdown_when_authorized);
   RUN_TEST(test_before_wake_requires_idle_ack_or_address_nack_and_valid_controls);
   RUN_TEST(test_first_guarded_wake_can_repair_inputs_and_must_verify_them);
+  RUN_TEST(test_sleep_pullup_and_nack_on_healthy_usb_do_not_change_normal_startup);
+  RUN_TEST(test_monitor_only_guards_a_confirmed_stalled_supply);
+  RUN_TEST(test_any_partial_power_good_readback_guards_an_otherwise_idle_start);
+  RUN_TEST(test_ready_checks_fail_closed_on_i2c_errors_or_missing_controls_and_rails);
+  RUN_TEST(test_completed_draw_waits_200_ms_and_only_observes_shutdown);
   RUN_TEST(test_early_samples_bounded_and_only_with_usb_observer);
   RUN_TEST(test_short_probe_has_no_second_start_or_discharge_delay);
   return UNITY_END();
